@@ -651,6 +651,8 @@
 "backend_npu" = "NPU (หกเหลี่ยม)";
 "gpu_layers_label" = "เลเยอร์ GPU:%1$d";
 "gpu_layers_hint" = "เลเยอร์ออฟโหลดไปที่ GPU/NPU 0 = CPU เท่านั้น 999 = ทุกเลเยอร์";
+"flash_streaming_title" = "สตรีมจากที่เก็บข้อมูล";
+"flash_streaming_hint" = "ช่วยโหลดโมเดล MoE ที่ใหญ่กว่า RAM";
 "thinking_toggle_label" = "เปิดใช้งานการคิด";
 "gpu_not_supported" = "รุ่นนี้ไม่รองรับ GPU";
 "load_model" = "โหลดโมเดล";
@@ -908,11 +910,11 @@
 "hf_token_title" = "โทเค็น Hugging Face";
 "hf_token_subtitle" = "โทเค็นการเข้าถึงส่วนตัวสำหรับการดาวน์โหลดโมเดล";
 "hf_token_dialog_title" = "โทเค็นการเข้าถึง Hugging Face";
-"hf_token_explanation" = "หากโทเค็นเริ่มต้นล้มเหลว ถึงขีดจำกัดการใช้งาน หรือเมื่อดาวน์โหลดโมเดลที่ต้องยอมรับสิทธิ์การใช้งาน ให้ป้อนโทเค็นการอ่านส่วนตัวจาก huggingface.co/settings/tokens";
+"hf_token_explanation" = "ไม่บังคับ ใส่โทเค็นอ่านส่วนตัวจาก huggingface.co/settings/tokens หากการดาวน์โหลดติดขีดจำกัดอัตรา หรือโมเดลต้องยอมรับสัญญาอนุญาตก่อน";
 "hf_token_placeholder" = "ป้อนโทเค็นส่วนตัว (hf_...)";
-"hf_token_using_default" = "กำลังใช้โทเค็นเริ่มต้น";
+"hf_token_using_default" = "ยังไม่ได้ตั้งโทเค็น";
 "hf_token_custom_active" = "โทเค็นที่กำหนดเองใช้งานอยู่";
-"hf_token_clear" = "รีเซ็ตเป็นค่าเริ่มต้น";
+"hf_token_clear" = "ลบโทเค็น";
 
 /* Edit Prompt Template */
 "edit" = "แก้ไข";
@@ -1004,3 +1006,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors หรือ .ckpt ของ Draw Things ตัวเข้ารหัส/VAE: .ckpt ของ Draw Things ที่เข้ากันได้ เอ็มเบดดิง: SafeTensors เลือกโมเดลที่ตรงกันก่อน";
 "image_extras_android_help" = "LoRA การข้ามชั้น CLIP และตัวเข้ารหัสกำหนดเองต้องใช้เช็กพอยต์ GGUF/SafeTensors ที่นำเข้า น้ำหนัก QNN/MNN เปลี่ยนไม่ได้ LoRA/เอ็มเบดดิง: SafeTensors";
 "image_extras_import_location" = "นำเข้าเช็กพอยต์ LoRA ตัวเข้ารหัส และรายการพรอมต์ได้ที่ %1$@ → %2$@";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "เกณฑ์การจับคู่";
+"rag_threshold_subtitle" = "หน่วยความจำและเอกสารต้องตรงกับข้อความของคุณมากแค่ไหนจึงจะถูกนำมาใช้ ค่าต่ำจะพบมากขึ้น ค่าสูงจะเข้มงวดขึ้น";
+"rag_threshold_reset" = "รีเซ็ตเป็นค่าเริ่มต้น";
+"rag_threshold_similarity_alone" = "ความคล้ายที่เพียงพอด้วยตัวเอง";
+"rag_threshold_similarity_with_overlap" = "ความคล้ายเมื่อคำตรงกันด้วย";
+"rag_threshold_overlap" = "สัดส่วนคำที่ตรงกันที่ต้องการ";
+"thinking_level" = "ระดับการคิด";
+"thinking_level_off" = "ปิด";
+"thinking_level_none" = "ไม่มี";
+"thinking_level_minimal" = "น้อยที่สุด";
+"thinking_level_low" = "ต่ำ";
+"thinking_level_medium" = "ปานกลาง";
+"thinking_level_high" = "สูง";
+"thinking_level_max" = "สูงสุด";
+
+// Text to Speech
+"feature_text_to_speech" = "ข้อความเป็นเสียงพูด";
+"feature_text_to_speech_desc" = "อ่านข้อความใดก็ได้ออกเสียงด้วยเสียงพูดของอุปกรณ์";
+"tts_input_hint" = "ป้อนหรือวางข้อความที่นี่...";
+"tts_speak_button" = "อ่านออกเสียง";
+"tts_stop_button" = "หยุดอ่าน";
+"tts_paste_button" = "วางข้อความ";
+"tts_clear_button" = "ล้าง";
+"tts_word_count" = "%d คำ";

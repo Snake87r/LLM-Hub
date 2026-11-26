@@ -73,6 +73,20 @@ object MusicGeneratorBackend {
         }
     }
 
+    /** Stable Audio 3 rung models; see [StableAudio3]. Nothing stays compiled between generations. */
+    private class Sa3Bundle(
+        modelName: String,
+        val modelDir: File,
+        val tokenizer: BpeTokenizer
+    ) : LoadedBundle(modelName) {
+        override fun close() = Unit
+    }
+
+    /** Magenta RealTime 2: the engine process stays up while this is loaded (see [MagentaRealtime]). */
+    private class MagentaBundle(modelName: String) : LoadedBundle(modelName) {
+        override fun close() = MagentaRealtime.release("ui")
+    }
+
     fun isModelLoaded(modelName: String): Boolean = loadedBundle?.modelName == modelName
 
     suspend fun loadModel(context: Context, modelName: String): Boolean = withContext(Dispatchers.IO) {
@@ -98,6 +112,8 @@ object MusicGeneratorBackend {
 
     /** Duration capacities imposed by each fixed-shape decoder export. */
     fun durationRange(modelName: String): ClosedFloatingPointRange<Float> {
+        if (StableAudio3.isModel(modelName)) return 1f..StableAudio3.maxSeconds(modelName)
+        if (MagentaRealtime.isModel(modelName)) return 1f..300f
         val sampleCapacity = when {
             modelName.contains("HD Long", ignoreCase = true) ->
                 HD_LONG_LATENT_FRAMES * HD_SAMPLES_PER_LATENT_FRAME
@@ -113,7 +129,9 @@ object MusicGeneratorBackend {
         modelName: String,
         prompt: String,
         durationSeconds: Double,
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        /** Magenta's Seed setting; null = random. */
+        magentaSeed: Long? = null
     ): File? = withContext(Dispatchers.IO) {
         try {
             require(prompt.isNotBlank()) { "Describe the music to generate" }
@@ -121,6 +139,32 @@ object MusicGeneratorBackend {
                 val bundle = loadModelLocked(context, modelName)
                 val seed = System.nanoTime()
                 val result = when (bundle) {
+                    is MagentaBundle -> {
+                        // Render first, then play: one request for the whole length, as a new piece.
+                        onProgress(0.05f)
+                        val engine = MagentaRealtime.acquire(context, "ui")
+                        val wav = engine.request(
+                            MagentaRealtime.renderRequest(prompt, durationSeconds.toInt().coerceAtLeast(1), magentaSeed),
+                            onProgress = { onProgress(0.05f + 0.95f * it) }
+                        )
+                        val outputDir = File(context.cacheDir, "magenta_rt2").apply { mkdirs() }
+                        val output = File(outputDir, "magenta_${System.currentTimeMillis()}.wav")
+                        if (!wav.renameTo(output)) { wav.copyTo(output, overwrite = true); wav.delete() }
+                        onProgress(1f)
+                        output
+                    }
+                    is Sa3Bundle -> {
+                        val outputDir = File(context.cacheDir, "stableaudio3").apply { mkdirs() }
+                        StableAudio3.generate(
+                            modelName = bundle.modelName,
+                            modelDir = bundle.modelDir,
+                            tokenIds = bundle.tokenizer.encode(prompt),
+                            seconds = durationSeconds.toFloat(),
+                            seed = seed,
+                            output = File(outputDir, "stableaudio3_${System.currentTimeMillis()}.wav"),
+                            onProgress = onProgress
+                        )
+                    }
                     is HdBundle -> generateHd(
                         context = context,
                         bundle = bundle,
@@ -373,7 +417,22 @@ object MusicGeneratorBackend {
         loadedBundle = null
 
         val modelDir = modelDirectory(context, modelName)
-        val bundle = if (modelName.contains("HD", ignoreCase = true)) {
+        val bundle = if (MagentaRealtime.isModel(modelName)) {
+            MagentaRealtime.acquire(context, "ui")
+            MagentaBundle(modelName)
+        } else if (StableAudio3.isModel(modelName)) {
+            // Generic file names (dit_w8a8.tflite, ...), so only this model's own folder counts.
+            val files = listOf(StableAudio3.DIT_FILE, StableAudio3.DECODER_FILE, StableAudio3.TEXT_ENCODER_FILE, StableAudio3.TOKENIZER_FILE)
+                .map { File(modelDir, it) }
+            files.firstOrNull { !it.isFile || it.length() == 0L }?.let {
+                error("Missing Stable Audio 3 component ${it.name} in ${modelDir.absolutePath}; redownload this model")
+            }
+            Sa3Bundle(
+                modelName = modelName,
+                modelDir = modelDir,
+                tokenizer = BpeTokenizer.load(files.last())
+            )
+        } else if (modelName.contains("HD", ignoreCase = true)) {
             val longModel = modelName.contains("Long", ignoreCase = true)
             val coreOriginal = if (longModel) "dit_L2048_int8.tflite" else "dit_L256_int8.tflite"
             val decodeOriginal = if (longModel) "ae_dec_L2048_int8.tflite" else "ae_dec_L256_int8.tflite"

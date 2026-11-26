@@ -405,6 +405,14 @@
     <string name="enable_vision">Görseli Etkinleştir (Görsel Desteği)</string>
     <string name="enable_audio">Sesi Etkinleştir (Ses Girişi)</string>
     <string name="enable_thinking">Düşünceyi Etkinleştir</string>
+    <string name="thinking_level">Düşünme düzeyi</string>
+    <string name="thinking_level_off">Kapalı</string>
+    <string name="thinking_level_none">Yok</string>
+    <string name="thinking_level_minimal">Minimum</string>
+    <string name="thinking_level_low">Düşük</string>
+    <string name="thinking_level_medium">Orta</string>
+    <string name="thinking_level_high">Yüksek</string>
+    <string name="thinking_level_max">Maksimum</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 7-8GB cihazlarda kararlı performans için, GPU belleğinden tasarruf etmek üzere sesi devre dışı bırakmayı düşünün. Görsel genellikle daha kararlıdır.</string>
     
     <!-- General performance tip for all devices -->
@@ -803,6 +811,8 @@
 
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">Depolamadan akış</string>
+    <string name="flash_streaming_hint">RAM\'den büyük MoE modellerini yüklemeye yardımcı olur.</string>
 
     <!-- Premium / IAP -->
     <string name="premium_title">LLM Hub Ömür Boyu Premium</string>
@@ -996,11 +1006,11 @@
     <string name="hf_token_title">Hugging Face Belirteci</string>
     <string name="hf_token_subtitle">Model indirmeleri için kişisel erişim belirteci</string>
     <string name="hf_token_dialog_title">Hugging Face Erişim Belirteci</string>
-    <string name="hf_token_explanation">Varsayılan belirteç başarısız olursa, hız sınırına ulaşırsa veya lisans onaylı korumalı modelleri indirirken huggingface.co/settings/tokens adresinden alacağınız kişisel okuma belirtecinizi girin.</string>
+    <string name="hf_token_explanation">İsteğe bağlı. İndirmeler hız sınırına takılırsa veya bir model lisans onayı gerektirirse huggingface.co/settings/tokens adresinden aldığınız kişisel okuma belirtecini girin.</string>
     <string name="hf_token_placeholder">Kişisel belirteç girin (hf_...)</string>
-    <string name="hf_token_using_default">Varsayılan belirteç kullanılıyor</string>
+    <string name="hf_token_using_default">Belirteç ayarlanmadı</string>
     <string name="hf_token_custom_active">Özel belirteç etkin</string>
-    <string name="hf_token_clear">Varsayılana sıfırla</string>
+    <string name="hf_token_clear">Belirteci kaldır</string>
     <string name="gguf_vulkan_setting">GGUF GPU altyapısı</string>
     <string name="crash_recovery_title">Uygulama beklenmedik şekilde kapandı</string>
     <string name="crash_recovery_message">Daha küçük bir model yüklemeyi veya CPU kullanmayı deneyin.</string>
@@ -1185,4 +1195,50 @@
     <string name="litert_tts_model_unavailable">Bu konuşma modeli kullanılamıyor. İndirmesini tamamlayın veya Ayarlar\'dan başka bir TTS motoru seçin.</string>
     <string name="litert_tts_speech_failed">Konuşma oluşturulamadı. Ayarlar\'dan başka bir ses veya TTS motoru seçin.</string>
     <string name="model_system_managed">Sistem tarafından yönetilir</string>
+    <string name="rag_threshold_title">Eşleşme eşiği</string>
+    <string name="rag_threshold_subtitle">Bellek ve belgelerin kullanılması için mesajınızla ne kadar eşleşmesi gerektiği. Düşük değer daha fazla bulur, yüksek değer daha katıdır.</string>
+    <string name="rag_threshold_reset">Varsayılanlara sıfırla</string>
+    <string name="rag_threshold_similarity_alone">Tek başına yeten benzerlik</string>
+    <string name="rag_threshold_similarity_with_overlap">Kelimeler de örtüştüğünde benzerlik</string>
+    <string name="rag_threshold_overlap">Gereken kelime örtüşmesi</string>
+    <string name="rag_threshold_high_similarity">Yüksek benzerlik</string>
+    <string name="rag_threshold_high_overlap">Yüksek benzerlikte gereken kelime örtüşmesi</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">Düzenle</string>
+    <string name="prompt_template">Prompt Şablonu</string>
+    <string name="edit_prompt_template">Prompt Şablonunu Düzenle</string>
+    <string name="prompt_template_none">Yok (Varsayılan)</string>
+    <string name="prompt_template_hint">{{SYSTEM}}, {{USER}}, {{ASSISTANT}} yer tutucularını kullanın</string>
+    <string name="feature_image_inpainting">Nesne Silgisi</string>
+    <string name="feature_image_inpainting_desc">Fotoğraflarınızdaki istenmeyen nesneleri kaldırın</string>
+    <string name="premium_feature_inpainting">Nesne Silgisi – fotoğraflardaki istenmeyen nesneleri cihazınızda kaldırın</string>
+    <string name="image_inpainting_models_title">Nesne Silgisi Modelleri</string>
+    <string name="image_inpainting_models_description">Fotoğraflardaki nesneleri kaldırıp arka planı tamamlayan yapay zekâ modelleri. Hızlı küçük nesneler için, HD daha büyükleri için uygundur (GPU, gerekirse CPU).</string>
+    <string name="image_inpainting_download_model">Bir Silgi Modeli İndirin</string>
+    <string name="image_inpainting_download_model_desc">Fotoğraflarınızdan nesne silmek için Hızlı (MI-GAN) veya HD (LaMa) modelini indirin. Her şey cihazınızda çalışır.</string>
+    <string name="image_inpainting_pick_photo">Fotoğraf seçmek için dokunun</string>
+    <string name="image_inpainting_change_photo">Başka fotoğraf seç</string>
+    <string name="image_inpainting_paint_hint">Kaldırmak istediğiniz yeri boyayın. Yakınlaştırmak için iki parmakla sıkıştırın.</string>
+    <string name="image_inpainting_brush_size">Fırça boyutu</string>
+    <string name="image_inpainting_undo">Geri al</string>
+    <string name="image_inpainting_clear">Temizle</string>
+    <string name="image_inpainting_erase">Sil</string>
+    <string name="image_inpainting_erasing">Siliniyor: %1$d / %2$d…</string>
+    <string name="image_inpainting_cpu_note">CPU üzerinde çalışıyor. Bu biraz sürebilir.</string>
+    <string name="image_inpainting_compare">Karşılaştırmak için basılı tutun</string>
+    <string name="image_inpainting_before">Önce</string>
+    <string name="image_inpainting_save">Kaydet</string>
+    <string name="image_inpainting_share">Paylaş</string>
+    <string name="image_inpainting_saved">Galeriye kaydedildi</string>
+    <string name="image_inpainting_save_failed">Görüntü kaydedilemedi</string>
+    <string name="image_inpainting_share_failed">Görüntü paylaşılamadı</string>
+    <string name="image_inpainting_failed">Silme başarısız oldu: %1$s</string>
+    <string name="image_inpainting_open_failed">Bu fotoğraf açılamadı</string>
+    <string name="music_live_generation">Canlı üretim</string>
+    <string name="music_unlimited_duration">Sınırsız süre</string>
+    <string name="music_locked_screen_supported">Ekran kilitliyken müzik oluşturmayı ve çalmayı destekler.</string>
+    <string name="music_stop_generation">Üretimi durdur</string>
+    <string name="music_live_pause">Duraklat</string>
+    <string name="music_live_resume">Devam et</string>
 </resources>

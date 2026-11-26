@@ -334,6 +334,13 @@ class ChatViewModel(
         }
     }
     
+    // The last model the user picked, read straight from prefs so a new chat doesn't depend on
+    // the 200 ms restore above having run yet.
+    private fun savedSelectedModel(): LLMModel? {
+        val name = prefs.getString("selected_model_name", null) ?: return null
+        return _availableModels.value.find { it.name == name && it.isDownloaded }
+    }
+
     // Save settings to SharedPreferences
     private fun saveChatSettings() {
         prefs.edit().apply {
@@ -624,7 +631,7 @@ class ChatViewModel(
                 }
                 
                 // Preserve the current model for new chats but don't auto-load it
-                val modelToUse = previousModel ?: _selectedModel.value ?: _availableModels.value.find { it.isDownloaded }
+                val modelToUse = previousModel ?: _selectedModel.value ?: savedSelectedModel() ?: _availableModels.value.find { it.isDownloaded }
                 currentModel = modelToUse
                 
                 // If we have a model, update the chat to use it but don't load it
@@ -721,7 +728,7 @@ class ChatViewModel(
                     Log.d("ChatViewModel", "Previous model reference set but not loaded")
                 } else {
                     // Try to fall back to the user's last selected model
-                    val selected = _selectedModel.value
+                    val selected = _selectedModel.value ?: savedSelectedModel()
                     if (selected != null && selected.isDownloaded) {
                         Log.d("ChatViewModel", "Using last selected model: ${selected.name}")
                         currentModel = selected
@@ -777,7 +784,7 @@ class ChatViewModel(
      */
     private suspend fun loadAvailableModelsSync(context: Context) {
         val downloadedModels: List<LLMModel> = ModelData.models
-            .filter { it.category != "embedding" && it.category != "asr" && it.category != "tts" && it.category != "music_generation" && it.category != "video_generation" && !it.name.contains("Projector", ignoreCase = true) }
+            .filter { it.category != "embedding" && it.category != "asr" && it.category != "tts" && it.category != "music_generation" && it.category != "video_generation" && it.category != com.llmhub.llmhub.data.InpaintModels.CATEGORY && !it.name.contains("Projector", ignoreCase = true) }
             .mapNotNull { model: LLMModel ->
             var isAvailable = false
             var actualSize = model.sizeBytes
@@ -923,7 +930,7 @@ class ChatViewModel(
 
             // Verify we have a working model
             if (currentModel == null || !currentModel!!.isDownloaded) {
-                val fallbackModel = _selectedModel.value ?: _availableModels.value.find { it.isDownloaded }
+                val fallbackModel = _selectedModel.value ?: savedSelectedModel() ?: _availableModels.value.find { it.isDownloaded }
                 if (fallbackModel != null && fallbackModel.isDownloaded) {
                     Log.d("ChatViewModel", "sendMessage: falling back to model ${fallbackModel.name}")
                     currentModel = fallbackModel
@@ -1410,25 +1417,19 @@ class ChatViewModel(
                                                     val modelName = ragServiceManager.getCurrentEmbeddingModelName() ?: "Gecko"
                                                     val isEmbeddingGemma = modelName.contains("EmbeddingGemma", ignoreCase = true)
                                                     
-                                                    val shouldInject = if (isEmbeddingGemma) {
-                                                        // EmbeddingGemma: trust semantic similarity more, need less lexical overlap
-                                                        // Match RagService primary=0.65, fallback=0.30, lexical=0.02
-                                                        (topSimilarity > 0.65f ) ||  // High semantic alone
-                                                        (topSimilarity > 0.50f && topOverlap > 0.035)  // Moderate semantic + minimal lexical
-                                                    } else {
-                                                        // Gecko: need higher thresholds and more lexical validation
-                                                        // Keep conservative thresholds: primary=0.80, lexical=0.05
-                                                        (topSimilarity > 0.80f && topOverlap > 0.05) ||  // High semantic + some lexical overlap
-                                                        (topSimilarity > 0.95f && topOverlap > 0.005)  // Very high semantic + minimal lexical overlap
-                                                    }
+                                                    // Same rule as RagService, using the matching thresholds from Settings
+                                                    val matchThreshold = com.llmhub.llmhub.embedding.RagMatchThreshold.describe(context, isEmbeddingGemma)
+                                                    val shouldInject = com.llmhub.llmhub.embedding.RagMatchThreshold.shouldAccept(
+                                                        context, isEmbeddingGemma, topSimilarity, topOverlap
+                                                    )
 
                                                     if (shouldInject) {
-                                                        Log.d("ChatViewModel", "✅ Found ${relevantChunks.size} relevant document chunks for query (similarity=${"%.3f".format(topSimilarity)}, overlap=${"%.3f".format(topOverlap)}, model=$modelName) - injecting into prompt")
+                                                        Log.d("ChatViewModel", "✅ Found ${relevantChunks.size} relevant document chunks for query (similarity=${"%.3f".format(topSimilarity)}, overlap=${"%.3f".format(topOverlap)}, model=$modelName, thresholds: $matchThreshold) - injecting into prompt")
                                                         contextParts.addAll(relevantChunks.map { chunk ->
                                                             "📄 **${chunk.fileName}**:\n${chunk.content}"
                                                         })
                                                     } else {
-                                                        Log.d("ChatViewModel", "ℹ️ Skipping document injection: similarity=${"%.3f".format(topSimilarity)}, overlap=${"%.3f".format(topOverlap)}, model=$modelName (below thresholds)")
+                                                        Log.d("ChatViewModel", "ℹ️ Skipping document injection: similarity=${"%.3f".format(topSimilarity)}, overlap=${"%.3f".format(topOverlap)}, model=$modelName, thresholds: $matchThreshold (below thresholds)")
                                                     }
                                                 }
                                             } else {
@@ -1895,8 +1896,18 @@ class ChatViewModel(
 
             val (thinkingPart, answerPart) = parseThinkingAndAnswer(finalContent)
             val answerContent = if (answerPart.isNotBlank()) answerPart else finalContent
-            val actualTokens = kotlin.math.ceil(answerContent.length / 4.0).toInt().coerceAtLeast(1)
-            val totalTokens = kotlin.math.ceil(finalContent.length / 4.0).toInt().coerceAtLeast(1)
+            // The engine's own token count and decode speed (llama.cpp, LiteRT-LM). The character
+            // estimate is only a fallback for engines that do not report them: it is far off for
+            // scripts like Korean, Thai or Chinese, where a token holds one or two characters.
+            val engineTokens = inferenceService.getLastGeneratedTokenCount()?.takeIf { it > 0 }
+            val totalTokens = engineTokens ?: kotlin.math.ceil(finalContent.length / 4.0).toInt().coerceAtLeast(1)
+            val actualTokens = when {
+                engineTokens == null -> kotlin.math.ceil(answerContent.length / 4.0).toInt().coerceAtLeast(1)
+                thinkingPart.isNotBlank() && answerPart.isNotBlank() && finalContent.isNotEmpty() ->
+                    // The answer's share of the engine's count (the reply's thinking is not shown in the badge).
+                    kotlin.math.round(engineTokens * answerContent.length.toDouble() / finalContent.length).toInt().coerceIn(1, engineTokens)
+                else -> engineTokens
+            }
             val tokensPerSecond = inferenceService.getLastDecodeSpeedTokPerSec()
                 ?: if (generationTimeMs > 0) (totalTokens * 1000.0) / generationTimeMs else 0.0
 

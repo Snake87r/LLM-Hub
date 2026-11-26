@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "Kaydet ve Sohbet Et";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "Depolamadan akış";
+"flash_streaming_hint" = "RAM'den büyük MoE modellerini yüklemeye yardımcı olur.";
 "premium_title" = "LLM Hub Ömür Boyu Premium";
 "premium_subtitle" = "Tam deneyimin kilidini aç";
 "premium_feature_vibe_coder" = "VibeCoder – Yapay Zeka Kod Üreteci";
@@ -901,11 +903,11 @@
 "hf_token_title" = "Hugging Face Belirteci";
 "hf_token_subtitle" = "Model indirmeleri için kişisel erişim belirteci";
 "hf_token_dialog_title" = "Hugging Face Erişim Belirteci";
-"hf_token_explanation" = "Varsayılan belirteç başarısız olursa, hız sınırına ulaşırsa veya lisans onaylı korumalı modelleri indirirken huggingface.co/settings/tokens adresinden alacağınız kişisel okuma belirtecinizi girin.";
+"hf_token_explanation" = "İsteğe bağlı. İndirmeler hız sınırına takılırsa veya bir model lisans onayı gerektirirse huggingface.co/settings/tokens adresinden aldığınız kişisel okuma belirtecini girin.";
 "hf_token_placeholder" = "Kişisel belirteç girin (hf_...)";
-"hf_token_using_default" = "Varsayılan belirteç kullanılıyor";
+"hf_token_using_default" = "Belirteç ayarlanmadı";
 "hf_token_custom_active" = "Özel belirteç etkin";
-"hf_token_clear" = "Varsayılana sıfırla";
+"hf_token_clear" = "Belirteci kaldır";
 
 /* Edit Prompt Template */
 "edit" = "Düzenle";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors veya Draw Things .ckpt. Kodlayıcılar/VAE: uyumlu Draw Things .ckpt. Gömüler: SafeTensors. Önce eşleşen modeli seçin.";
 "image_extras_android_help" = "LoRA, CLIP atlama ve özel kodlayıcılar için içe aktarılan bir GGUF/SafeTensors kontrol noktası gerekir. QNN/MNN ağırlıkları sabittir. LoRA/gömüler: SafeTensors.";
 "image_extras_import_location" = "Checkpoint, LoRA, kodlayıcı ve istem listelerini %1$@ → %2$@ bölümünden içe aktarın.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Eşleşme eşiği";
+"rag_threshold_subtitle" = "Bellek ve belgelerin kullanılması için mesajınızla ne kadar eşleşmesi gerektiği. Düşük değer daha fazla bulur, yüksek değer daha katıdır.";
+"rag_threshold_reset" = "Varsayılanlara sıfırla";
+"rag_threshold_similarity_alone" = "Tek başına yeten benzerlik";
+"rag_threshold_similarity_with_overlap" = "Kelimeler de örtüştüğünde benzerlik";
+"rag_threshold_overlap" = "Gereken kelime örtüşmesi";
+"thinking_level" = "Düşünme düzeyi";
+"thinking_level_off" = "Kapalı";
+"thinking_level_none" = "Yok";
+"thinking_level_minimal" = "Minimum";
+"thinking_level_low" = "Düşük";
+"thinking_level_medium" = "Orta";
+"thinking_level_high" = "Yüksek";
+"thinking_level_max" = "Maksimum";
+
+// Text to Speech
+"feature_text_to_speech" = "Metinden Sese";
+"feature_text_to_speech_desc" = "Herhangi bir metni cihazınızın sesleriyle sesli dinleyin";
+"tts_input_hint" = "Metni buraya girin veya yapıştırın...";
+"tts_speak_button" = "Sesli Oku";
+"tts_stop_button" = "Okumayı Durdur";
+"tts_paste_button" = "Metni Yapıştır";
+"tts_clear_button" = "Temizle";
+"tts_word_count" = "%d kelime";

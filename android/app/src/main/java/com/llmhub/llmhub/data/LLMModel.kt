@@ -23,6 +23,11 @@ data class LLMModel(
     val contextWindowSize: Int = 2048, // Default context window size in tokens
     val modelFormat: String = "task", // "task", "litertlm" (MediaPipe formats), or "onnx" (ONNX Runtime)
     val additionalFiles: List<String> = emptyList(), // Additional files required (for ONNX models that have separate data files)
+    /**
+     * Imported GGUF models only: a chat format typed by the user, with {{SYSTEM}}, {{USER}} and {{ASSISTANT}}
+     * placeholders for one exchange. Null uses the model file's own chat template.
+     */
+    val promptTemplate: String? = null,
     var isDownloaded: Boolean = false,
     var isDownloading: Boolean = false, // New: whether a download is currently in progress for this model
     var isExtracting: Boolean = false, // Whether ZIP extraction is in progress
@@ -42,6 +47,20 @@ fun LLMModel.hasNativeVoiceSupport(): Boolean {
 
 /** LiquidAI's LFM3 family: thinks in a <think> block by default and can be switched off per request. */
 fun LLMModel.isLfm3(): Boolean = name.contains("lfm3", ignoreCase = true)
+
+/**
+ * Gemma 4 26B-A4B and 31B GGUF builds. Their chat template turns thinking on with <|think|> in the system turn
+ * and off with an empty thought channel, so they get the same thinking switch as other thinking models.
+ */
+fun LLMModel.isGemma4GgufThinking(): Boolean =
+    modelFormat == "gguf" &&
+        (name.contains("Gemma-4 26B-A4B", ignoreCase = true) || name.contains("Gemma 4 26B-A4B", ignoreCase = true) ||
+            name.contains("Gemma-4 31B", ignoreCase = true) || name.contains("Gemma 4 31B", ignoreCase = true)) &&
+        !name.contains("Vision Projector", ignoreCase = true)
+
+/** Thinking Machines' Inkling 2 GGUF builds: their own block format and a thinking-effort switch (InklingFormat). */
+fun LLMModel.isInkling2(): Boolean =
+    modelFormat == "gguf" && name.contains("Inkling", ignoreCase = true) && !name.contains("Vision Projector", ignoreCase = true)
 
 /**
  * A feature's thinking switch outside AI Chat. LFM3 starts with thinking off and remembers its own choice per

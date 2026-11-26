@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import com.llmhub.llmhub.R
 import com.llmhub.llmhub.components.ModelSelectorCard
 import com.llmhub.llmhub.data.LLMModel
+import com.llmhub.llmhub.data.MagentaRealtime
+import com.llmhub.llmhub.service.MagentaLiveService
 import com.llmhub.llmhub.data.ModelData
 import com.llmhub.llmhub.data.MusicGeneratorBackend
 import com.llmhub.llmhub.data.hasCompleteDownloadedBundle
@@ -67,6 +69,9 @@ fun MusicGeneratorScreen(
     var promptText by remember { mutableStateOf("") }
     var durationSeconds by remember { mutableFloatStateOf(10f) }
     var isGenerating by remember { mutableStateOf(false) }
+    // 0..1 for the progress bar above the button, as on iOS (musicFooter).
+    var generationProgress by remember { mutableFloatStateOf(0f) }
+    var liveDurationSeconds by remember { mutableStateOf<Int?>(null) }
     val generatedTracks = remember { mutableStateListOf<GeneratedMusicTrack>() }
     var playingTrackId by remember { mutableStateOf<Long?>(null) }
     var loadedTrackId by remember { mutableStateOf<Long?>(null) }
@@ -125,6 +130,42 @@ fun MusicGeneratorScreen(
         durationSeconds = durationSeconds.coerceIn(durationRange.start, durationRange.endInclusive)
     }
 
+    // Magenta RealTime 2: live generation (plays while it generates, also with the screen locked), as on iOS.
+    // Live needs a chip that generates faster than playback; elsewhere Magenta generates first, then plays.
+    val isMagentaModel = selectedModel?.let { MagentaRealtime.isModel(it.name) } == true
+    val isMagenta = isMagentaModel && MagentaRealtime.isLiveSupported()
+    var liveGeneration by remember { mutableStateOf(musicPreferences.getBoolean("live_generation", true)) }
+    var unlimitedDuration by remember { mutableStateOf(musicPreferences.getBoolean("unlimited_duration", false)) }
+    // Magenta seed, as on iOS: random by default, or a fixed seed from the slider.
+    var randomSeed by remember { mutableStateOf(musicPreferences.getBoolean("magenta_random_seed", true)) }
+    var magentaSeed by remember { mutableFloatStateOf(musicPreferences.getFloat("magenta_seed", 0f)) }
+    val liveState by MagentaLiveService.state.collectAsState()
+    val liveActive = liveState.active
+    LaunchedEffect(promptText, liveActive) {
+        // Steer the running piece once typing pauses; the next 0.4 s request uses the new prompt.
+        if (liveActive && promptText.isNotBlank()) {
+            kotlinx.coroutines.delay(700)
+            MagentaLiveService.updatePrompt(promptText.trim())
+        }
+    }
+    LaunchedEffect(liveState.error) {
+        liveState.error?.let { snackbarHostState.showSnackbar(it) }
+    }
+    LaunchedEffect(liveState.recording) {
+        // A finished live session joins the track list, so it can be replayed and downloaded like a render.
+        val recording = liveState.recording ?: return@LaunchedEffect
+        if (generatedTracks.none { it.file == recording } && recording.length() > 44) {
+            generatedTracks.add(
+                GeneratedMusicTrack(
+                    id = System.nanoTime(),
+                    prompt = liveState.recordingPrompt,
+                    requestedDurationSeconds = ((recording.length() - 44) / (MagentaRealtime.SAMPLE_RATE * 4L)).toInt(),
+                    file = recording
+                )
+            )
+        }
+    }
+
     val presetPrompts = listOf(
         "Upbeat 80s Synthwave synth bass & drums",
         "Ambient relaxing acoustic piano & warm pads",
@@ -137,6 +178,8 @@ fun MusicGeneratorScreen(
     // Unload player on exit
     DisposableEffect(Unit) {
         onDispose {
+            // Leaving the feature stops live generation (locking the screen does not dispose this screen).
+            MagentaLiveService.stop(context)
             mediaPlayer?.stop()
             mediaPlayer?.release()
             mediaPlayer = null
@@ -220,14 +263,39 @@ fun MusicGeneratorScreen(
         val model = selectedModel
         if (model == null || !model.hasCompleteDownloadedBundle(context)) {
             coroutineScope.launch {
-                snackbarHostState.showSnackbar("SoundGen model is incomplete. Download or resume all model files.")
+                snackbarHostState.showSnackbar("${model?.name ?: "The model"} is incomplete. Download or resume all model files.")
             }
             onNavigateToModelDownload()
             return
         }
         val requestedDuration = durationSeconds.toInt()
         keyboardController?.hide()
+        if (MagentaRealtime.isModel(model.name) && MagentaRealtime.isLiveSupported() && liveGeneration) {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+            mediaPlayer = null
+            playingTrackId = null
+            loadedTrackId = null
+            coroutineScope.launch {
+                // Load through the backend first: the engine then stays up while this screen is open, so the next
+                // live session or render starts at once instead of paying the ~15 s weight load again.
+                if (!MusicGeneratorBackend.isModelLoaded(model.name)) {
+                    isLoadingModel = true
+                    isModelLoaded = MusicGeneratorBackend.loadModel(context, model.name)
+                    isLoadingModel = false
+                }
+                if (isModelLoaded) {
+                    liveDurationSeconds = if (unlimitedDuration) null else requestedDuration
+                    MagentaLiveService.start(context, requestedPrompt, if (unlimitedDuration) null else requestedDuration,
+                        seed = if (randomSeed) null else magentaSeed.toLong())
+                } else {
+                    snackbarHostState.showSnackbar("Failed to load ${model.name}")
+                }
+            }
+            return
+        }
         isGenerating = true
+        generationProgress = 0f
         coroutineScope.launch {
             mediaPlayer?.stop()
             mediaPlayer?.release()
@@ -245,7 +313,8 @@ fun MusicGeneratorScreen(
                 modelName = model.name,
                 prompt = requestedPrompt,
                 durationSeconds = requestedDuration.toDouble(),
-                onProgress = { }
+                onProgress = { generationProgress = it },
+                magentaSeed = if (isMagentaModel && !randomSeed) magentaSeed.toLong() else null
             ) else null
 
             isGenerating = false
@@ -308,7 +377,7 @@ fun MusicGeneratorScreen(
                             isModelLoaded = model != null && MusicGeneratorBackend.loadModel(context, model.name)
                             isLoadingModel = false
                             if (!isModelLoaded) {
-                                snackbarHostState.showSnackbar("Failed to load SoundGen model")
+                                snackbarHostState.showSnackbar("Failed to load ${model?.name ?: "the model"}")
                             }
                         }
                     },
@@ -320,7 +389,88 @@ fun MusicGeneratorScreen(
                             isLoadingModel = false
                         }
                     },
-                    filterMultimodalOnly = false
+                    filterMultimodalOnly = false,
+                    // Magenta's settings sit inside the model card, like the other features and iOS: Random seed on every
+                    // Snapdragon that runs Magenta, the live switches only where live generation runs (8 Elite Gen 5/6).
+                    extraContent = if (isMagentaModel) {
+                        {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (isMagenta) {
+                            Text(
+                                text = stringResource(R.string.music_locked_screen_supported),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(stringResource(R.string.music_live_generation), style = MaterialTheme.typography.bodyMedium)
+                                Switch(
+                                    checked = liveGeneration,
+                                    enabled = !liveActive && !isGenerating,
+                                    onCheckedChange = {
+                                        liveGeneration = it
+                                        musicPreferences.edit().putBoolean("live_generation", it).apply()
+                                    }
+                                )
+                            }
+                            if (liveGeneration) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(stringResource(R.string.music_unlimited_duration), style = MaterialTheme.typography.bodyMedium)
+                                    Switch(
+                                        checked = unlimitedDuration,
+                                        enabled = !liveActive,
+                                        onCheckedChange = {
+                                            unlimitedDuration = it
+                                            musicPreferences.edit().putBoolean("unlimited_duration", it).apply()
+                                        }
+                                    )
+                                }
+                            }
+                            }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(stringResource(R.string.image_generator_random_seed), style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = randomSeed,
+                                enabled = !liveActive && !isGenerating,
+                                onCheckedChange = {
+                                    randomSeed = it
+                                    musicPreferences.edit().putBoolean("magenta_random_seed", it).apply()
+                                }
+                            )
+                        }
+                        if (!randomSeed) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(stringResource(R.string.image_generator_seed), style = MaterialTheme.typography.bodyMedium)
+                                Text(magentaSeed.toInt().toString(), style = MaterialTheme.typography.bodyMedium)
+                            }
+                            Slider(
+                                value = magentaSeed,
+                                onValueChange = {
+                                    magentaSeed = kotlin.math.round(it)
+                                    musicPreferences.edit().putFloat("magenta_seed", magentaSeed).apply()
+                                },
+                                enabled = !liveActive && !isGenerating,
+                                valueRange = 0f..999_999f
+                            )
+                        }
+                        }
+                        }
+                    } else null
                 )
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -331,21 +481,7 @@ fun MusicGeneratorScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.MusicNote,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(end = 8.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.feature_music_generator),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                },
+                title = { Text(stringResource(R.string.feature_music_generator), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = {
                         isModelLoaded = false
@@ -485,7 +621,8 @@ fun MusicGeneratorScreen(
                     }
                 }
 
-                // Duration Controls
+                // Duration Controls: no card at all when Live generation runs with Unlimited duration (no slider)
+                if (!(isMagenta && liveGeneration && unlimitedDuration)) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp)
@@ -513,13 +650,18 @@ fun MusicGeneratorScreen(
                         Slider(
                             value = durationSeconds,
                             onValueChange = { durationSeconds = it },
+                            enabled = !liveActive,
                             valueRange = durationRange,
                             steps = (durationRange.endInclusive - durationRange.start).toInt().minus(1).coerceAtLeast(0)
                         )
+                        }
                     }
                 }
 
-                generatedTracks.forEach { track ->
+
+
+                // Finished tracks (with their play buttons) are hidden while a live session runs; its recording joins them when it ends.
+                if (!liveActive) generatedTracks.forEach { track ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(16.dp),
@@ -719,6 +861,32 @@ fun MusicGeneratorScreen(
                 color = MaterialTheme.colorScheme.surface
             ) {
                 Column {
+                    // Progress bar above the button while generating, as on iOS; a live session with a time
+                    // limit fills it as the music plays, an unlimited one has none.
+                    val liveLimit = liveDurationSeconds
+                    if (isGenerating || (liveActive && liveLimit != null)) {
+                        LinearProgressIndicator(
+                            progress = {
+                                if (liveActive && liveLimit != null) (liveState.playedSeconds.toFloat() / liveLimit).coerceIn(0f, 1f)
+                                else generationProgress
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                        )
+                    }
+                    if (liveActive) {
+                        Button(
+                            onClick = { MagentaLiveService.stop(context) },
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            // As on iOS: the elapsed time sits in the Stop button; there is no separate live card.
+                            Text(stringResource(R.string.music_stop_generation) + " · " +
+                                String.format(java.util.Locale.ROOT, "%02d:%02d", liveState.playedSeconds / 60, liveState.playedSeconds % 60))
+                        }
+                    } else
                     FilledTonalButton(
                         onClick = ::generateMusic,
                         modifier = Modifier
@@ -738,8 +906,6 @@ fun MusicGeneratorScreen(
                                 else stringResource(R.string.generating_music)
                             )
                         } else {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
                             Text(stringResource(R.string.generate_music))
                         }
                     }

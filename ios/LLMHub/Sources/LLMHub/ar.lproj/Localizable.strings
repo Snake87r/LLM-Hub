@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "حفظ والدردشة";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "البث من وحدة التخزين";
+"flash_streaming_hint" = "يساعد على تشغيل نماذج MoE الأكبر من الذاكرة.";
 "premium_title" = "LLM Hub Premium مدى الحياة";
 "premium_subtitle" = "افتح التجربة الكاملة";
 "premium_feature_vibe_coder" = "VibeCoder – مولّد كود بالذكاء الاصطناعي";
@@ -901,11 +903,11 @@
 "hf_token_title" = "رمز Hugging Face";
 "hf_token_subtitle" = "رمز وصول شخصي لتنزيل النماذج";
 "hf_token_dialog_title" = "رمز وصول Hugging Face";
-"hf_token_explanation" = "إذا تعذر استخدام الرمز الافتراضي أو تجاوز حد الاستخدام، أو لتنزيل النماذج التي تتطلب موافقة على الترخيص، أدخل رمز القراءة الشخصي الخاص بك من huggingface.co/settings/tokens.";
+"hf_token_explanation" = "اختياري. أدخل رمز القراءة الشخصي من huggingface.co/settings/tokens إذا واجهت التنزيلات حدودًا للمعدل أو تطلب النموذج قبول ترخيص.";
 "hf_token_placeholder" = "أدخل الرمز الشخصي (hf_...)";
-"hf_token_using_default" = "استخدام الرمز الافتراضي";
+"hf_token_using_default" = "لم يتم تعيين رمز";
 "hf_token_custom_active" = "الرمز المخصص مفعّل";
-"hf_token_clear" = "إعادة الضبط للافتراضي";
+"hf_token_clear" = "إزالة الرمز";
 
 /* Edit Prompt Template */
 "edit" = "تعديل";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA: ملفات SafeTensors أو ‎.ckpt من Draw Things. المُرمّزات وVAE: ملفات ‎.ckpt متوافقة من Draw Things. التضمينات: SafeTensors. اختر النموذج المتوافق أولًا.";
 "image_extras_android_help" = "تتطلب LoRA وتخطي CLIP واستبدال المُرمّزات استيراد ملف نموذج GGUF أو SafeTensors. أوزان QNN/MNN ثابتة. LoRA والتضمينات: SafeTensors.";
 "image_extras_import_location" = "استورد نقاط التحقق وملفات LoRA والمرمّزات وقوائم الأوامر من %1$@ ← %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "حد المطابقة";
+"rag_threshold_subtitle" = "مدى تطابق الذاكرة والمستندات مع رسالتك حتى تُستخدم. القيمة الأقل تجد نتائج أكثر، والأعلى أكثر صرامة.";
+"rag_threshold_reset" = "إعادة إلى القيم الافتراضية";
+"rag_threshold_similarity_alone" = "التشابه الكافي وحده للمطابقة";
+"rag_threshold_similarity_with_overlap" = "التشابه عند تطابق الكلمات أيضًا";
+"rag_threshold_overlap" = "نسبة تطابق الكلمات المطلوبة";
+"thinking_level" = "مستوى التفكير";
+"thinking_level_off" = "إيقاف";
+"thinking_level_none" = "بلا";
+"thinking_level_minimal" = "أدنى";
+"thinking_level_low" = "منخفض";
+"thinking_level_medium" = "متوسط";
+"thinking_level_high" = "مرتفع";
+"thinking_level_max" = "أقصى";
+
+// Text to Speech
+"feature_text_to_speech" = "تحويل النص إلى كلام";
+"feature_text_to_speech_desc" = "اقرأ أي نص بصوت عالٍ بأصوات جهازك";
+"tts_input_hint" = "أدخل أو ألصق النص هنا...";
+"tts_speak_button" = "قراءة بصوت عالٍ";
+"tts_stop_button" = "إيقاف القراءة";
+"tts_paste_button" = "لصق النص";
+"tts_clear_button" = "مسح";
+"tts_word_count" = "%d كلمة";

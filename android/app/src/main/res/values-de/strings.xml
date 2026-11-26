@@ -383,6 +383,14 @@
     <string name="enable_vision">Vision aktivieren (Bildunterstützung)</string>
     <string name="enable_audio">Audio aktivieren (Spracheingabe)</string>
     <string name="enable_thinking">Denken aktivieren</string>
+    <string name="thinking_level">Denkstufe</string>
+    <string name="thinking_level_off">Aus</string>
+    <string name="thinking_level_none">Keine</string>
+    <string name="thinking_level_minimal">Minimal</string>
+    <string name="thinking_level_low">Niedrig</string>
+    <string name="thinking_level_medium">Mittel</string>
+    <string name="thinking_level_high">Hoch</string>
+    <string name="thinking_level_max">Maximal</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 Für stabile Leistung auf 7-8GB Geräten erwägen Sie, Audio zu deaktivieren, um GPU-Speicher zu sparen. Vision ist im Allgemeinen stabiler.</string>
     
     <!-- General performance tip for all devices -->
@@ -770,6 +778,8 @@
 
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">Flash-Streaming</string>
+    <string name="flash_streaming_hint">Hilft, MoE-Modelle zu laden, die größer als der Arbeitsspeicher sind.</string>
 
     <!-- Premium / IAP -->
     <string name="premium_title">LLM Hub Premium Lifetime</string>
@@ -964,11 +974,11 @@
     <string name="hf_token_title">Hugging Face-Token</string>
     <string name="hf_token_subtitle">Persönliches Zugriffs-Token für Modell-Downloads</string>
     <string name="hf_token_dialog_title">Hugging Face-Zugriffstoken</string>
-    <string name="hf_token_explanation">Falls das Standard-Token fehlschlägt, Ratenbegrenzungen erreicht oder Sie geschützte Modelle mit akzeptierter Lizenz herunterladen möchten, geben Sie Ihr persönliches Lese-Token von huggingface.co/settings/tokens ein.</string>
+    <string name="hf_token_explanation">Optional. Gib dein persönliches Lese-Token von huggingface.co/settings/tokens ein, wenn Downloads an ein Ratenlimit stoßen oder ein Modell eine akzeptierte Lizenz verlangt.</string>
     <string name="hf_token_placeholder">Persönliches Token eingeben (hf_...)</string>
-    <string name="hf_token_using_default">Standard-Token aktiv</string>
+    <string name="hf_token_using_default">Kein Token festgelegt</string>
     <string name="hf_token_custom_active">Benutzerdefiniertes Token aktiv</string>
-    <string name="hf_token_clear">Auf Standard zurücksetzen</string>
+    <string name="hf_token_clear">Token entfernen</string>
     <string name="gguf_vulkan_setting">GGUF-GPU-Backend</string>
     <string name="crash_recovery_title">App unerwartet beendet</string>
     <string name="crash_recovery_message">Versuche, ein kleineres Modell zu laden oder die CPU zu verwenden.</string>
@@ -1153,4 +1163,50 @@
     <string name="litert_tts_model_unavailable">Dieses Sprachmodell ist nicht verfügbar. Schließe den Download ab oder wähle in den Einstellungen eine andere TTS-Engine.</string>
     <string name="litert_tts_speech_failed">Sprache konnte nicht erzeugt werden. Wähle in den Einstellungen eine andere Stimme oder TTS-Engine.</string>
     <string name="model_system_managed">Vom System verwaltet</string>
+    <string name="rag_threshold_title">Übereinstimmungsschwelle</string>
+    <string name="rag_threshold_subtitle">Wie genau Speicher und Dokumente zu Ihrer Nachricht passen müssen, um verwendet zu werden. Niedriger findet mehr, höher ist strenger.</string>
+    <string name="rag_threshold_reset">Auf Standardwerte zurücksetzen</string>
+    <string name="rag_threshold_similarity_alone">Ähnlichkeit, die allein ausreicht</string>
+    <string name="rag_threshold_similarity_with_overlap">Ähnlichkeit bei zusätzlicher Wortübereinstimmung</string>
+    <string name="rag_threshold_overlap">Benötigte Wortübereinstimmung</string>
+    <string name="rag_threshold_high_similarity">Hohe Ähnlichkeit</string>
+    <string name="rag_threshold_high_overlap">Benötigte Wortübereinstimmung bei hoher Ähnlichkeit</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">Bearbeiten</string>
+    <string name="prompt_template">Prompt-Vorlage</string>
+    <string name="edit_prompt_template">Prompt-Vorlage bearbeiten</string>
+    <string name="prompt_template_none">Keine (Standard)</string>
+    <string name="prompt_template_hint">Verwende {{SYSTEM}}, {{USER}}, {{ASSISTANT}} als Platzhalter</string>
+    <string name="feature_image_inpainting">Objekt-Radierer</string>
+    <string name="feature_image_inpainting_desc">Unerwünschte Objekte aus deinen Fotos entfernen</string>
+    <string name="premium_feature_inpainting">Objekt-Radierer – unerwünschte Objekte direkt auf dem Gerät aus Fotos entfernen</string>
+    <string name="image_inpainting_models_title">Objekt-Radierer-Modelle</string>
+    <string name="image_inpainting_models_description">KI-Modelle, die Objekte aus Fotos entfernen und den Hintergrund ergänzen. Schnell eignet sich für kleine Objekte, HD für größere (GPU mit CPU als Ausweichlösung).</string>
+    <string name="image_inpainting_download_model">Radierer-Modell herunterladen</string>
+    <string name="image_inpainting_download_model_desc">Lade Schnell (MI-GAN) oder HD (LaMa) herunter, um Objekte aus deinen Fotos zu entfernen. Alles läuft auf deinem Gerät.</string>
+    <string name="image_inpainting_pick_photo">Tippen, um ein Foto auszuwählen</string>
+    <string name="image_inpainting_change_photo">Anderes Foto wählen</string>
+    <string name="image_inpainting_paint_hint">Male über alles, was weg soll. Mit zwei Fingern zoomen.</string>
+    <string name="image_inpainting_brush_size">Pinselgröße</string>
+    <string name="image_inpainting_undo">Rückgängig</string>
+    <string name="image_inpainting_clear">Alles löschen</string>
+    <string name="image_inpainting_erase">Entfernen</string>
+    <string name="image_inpainting_erasing">Bereich %1$d von %2$d wird entfernt…</string>
+    <string name="image_inpainting_cpu_note">Läuft auf der CPU. Das kann etwas dauern.</string>
+    <string name="image_inpainting_compare">Gedrückt halten zum Vergleichen</string>
+    <string name="image_inpainting_before">Vorher</string>
+    <string name="image_inpainting_save">Speichern</string>
+    <string name="image_inpainting_share">Teilen</string>
+    <string name="image_inpainting_saved">In der Galerie gespeichert</string>
+    <string name="image_inpainting_save_failed">Bild konnte nicht gespeichert werden</string>
+    <string name="image_inpainting_share_failed">Bild konnte nicht geteilt werden</string>
+    <string name="image_inpainting_failed">Entfernen fehlgeschlagen: %1$s</string>
+    <string name="image_inpainting_open_failed">Dieses Foto konnte nicht geöffnet werden</string>
+    <string name="music_live_generation">Live-Generierung</string>
+    <string name="music_unlimited_duration">Unbegrenzte Dauer</string>
+    <string name="music_locked_screen_supported">Unterstützt das Generieren und Abspielen von Musik bei gesperrtem Bildschirm.</string>
+    <string name="music_stop_generation">Generierung stoppen</string>
+    <string name="music_live_pause">Pause</string>
+    <string name="music_live_resume">Fortsetzen</string>
 </resources>

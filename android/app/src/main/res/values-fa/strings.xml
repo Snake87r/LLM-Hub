@@ -407,6 +407,14 @@
     <string name="enable_vision">فعال‌سازی بینایی (پشتیبانی تصویر)</string>
     <string name="enable_audio">فعال‌سازی صوت (ورودی صوتی)</string>
     <string name="enable_thinking">فعال‌سازی تفکر</string>
+    <string name="thinking_level">سطح تفکر</string>
+    <string name="thinking_level_off">خاموش</string>
+    <string name="thinking_level_none">هیچ</string>
+    <string name="thinking_level_minimal">حداقل</string>
+    <string name="thinking_level_low">کم</string>
+    <string name="thinking_level_medium">متوسط</string>
+    <string name="thinking_level_high">زیاد</string>
+    <string name="thinking_level_max">حداکثر</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 برای عملکرد پایدار در دستگاه‌های 7–8GB، غیرفعال کردن صوت به صرفه‌جویی در حافظه GPU کمک می‌کند. بینایی معمولاً پایدارتر است.</string>
 
     <!-- General performance tip for all devices -->
@@ -804,6 +812,8 @@
 
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">استریم از حافظه داخلی</string>
+    <string name="flash_streaming_hint">به بارگذاری مدل‌های MoE بزرگ‌تر از رم کمک می‌کند.</string>
 
     <!-- Premium / IAP -->
     <string name="premium_title">LLM Hub Premium مادام‌العمر</string>
@@ -998,11 +1008,11 @@
     <string name="hf_token_title">توکن Hugging Face</string>
     <string name="hf_token_subtitle">توکن دسترسی شخصی برای دانلود مدل‌ها</string>
     <string name="hf_token_dialog_title">توکن دسترسی Hugging Face</string>
-    <string name="hf_token_explanation">اگر توکن پیش‌فرض کار نکرد، به محدودیت نرخ رسید یا هنگام دانلود مدل‌های دارای مجوز تایید شده، توکن خواندن شخصی خود را از huggingface.co/settings/tokens وارد کنید.</string>
+    <string name="hf_token_explanation">اختیاری. اگر دانلودها به محدودیت سرعت خوردند یا مدلی پذیرش مجوز را لازم دارد، توکن خواندن شخصی خود را از huggingface.co/settings/tokens وارد کنید.</string>
     <string name="hf_token_placeholder">وارد کردن توکن شخصی (hf_...)</string>
-    <string name="hf_token_using_default">در حال استفاده از توکن پیش‌فرض</string>
+    <string name="hf_token_using_default">توکنی تنظیم نشده</string>
     <string name="hf_token_custom_active">توکن سفارشی فعال است</string>
-    <string name="hf_token_clear">بازنشانی به پیش‌فرض</string>
+    <string name="hf_token_clear">حذف توکن</string>
     <string name="gguf_vulkan_setting">موتور GPU مدل GGUF</string>
     <string name="crash_recovery_title">برنامه به‌طور غیرمنتظره بسته شد</string>
     <string name="crash_recovery_message">یک مدل کوچک‌تر بارگیری کنید یا از CPU استفاده کنید.</string>
@@ -1187,4 +1197,50 @@
     <string name="litert_tts_model_unavailable">این مدل گفتار در دسترس نیست. دانلود آن را کامل کنید یا در تنظیمات موتور TTS دیگری انتخاب کنید.</string>
     <string name="litert_tts_speech_failed">تولید گفتار ممکن نشد. در تنظیمات صدای دیگر یا موتور TTS دیگری انتخاب کنید.</string>
     <string name="model_system_managed">مدیریت‌شده توسط سیستم</string>
+    <string name="rag_threshold_title">آستانه تطابق</string>
+    <string name="rag_threshold_subtitle">میزان تطابق لازم حافظه و اسناد با پیام شما برای استفاده. مقدار کمتر موارد بیشتری پیدا می‌کند و مقدار بیشتر سخت‌گیرانه‌تر است.</string>
+    <string name="rag_threshold_reset">بازنشانی به پیش‌فرض‌ها</string>
+    <string name="rag_threshold_similarity_alone">شباهتی که به‌تنهایی کافی است</string>
+    <string name="rag_threshold_similarity_with_overlap">شباهت وقتی واژه‌ها هم مشترک باشند</string>
+    <string name="rag_threshold_overlap">میزان واژه‌های مشترک لازم</string>
+    <string name="rag_threshold_high_similarity">شباهت بالا</string>
+    <string name="rag_threshold_high_overlap">میزان واژه‌های مشترک لازم در شباهت بالا</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">ویرایش</string>
+    <string name="prompt_template">الگوی پرامپت</string>
+    <string name="edit_prompt_template">ویرایش الگوی پرامپت</string>
+    <string name="prompt_template_none">هیچ‌کدام (پیش‌فرض)</string>
+    <string name="prompt_template_hint">از {{SYSTEM}}، {{USER}}، {{ASSISTANT}} به عنوان جایگزین استفاده کنید</string>
+    <string name="feature_image_inpainting">پاک‌کن اشیا</string>
+    <string name="feature_image_inpainting_desc">اشیای ناخواسته را از عکس‌هایتان پاک کنید</string>
+    <string name="premium_feature_inpainting">پاک‌کن اشیا – پاک کردن اشیای ناخواسته از عکس‌ها روی خود دستگاه</string>
+    <string name="image_inpainting_models_title">مدل‌های پاک‌کن اشیا</string>
+    <string name="image_inpainting_models_description">مدل‌های هوش مصنوعی که اشیا را از عکس حذف می‌کنند و پس‌زمینه را کامل می‌کنند. «سریع» برای اشیای کوچک و HD برای اشیای بزرگ‌تر مناسب است (GPU، و در صورت نیاز CPU).</string>
+    <string name="image_inpainting_download_model">یک مدل پاک‌کن دانلود کنید</string>
+    <string name="image_inpainting_download_model_desc">«سریع» (MI-GAN) یا HD (LaMa) را دانلود کنید تا اشیا را از عکس‌هایتان پاک کنید. همه‌چیز روی دستگاه شما اجرا می‌شود.</string>
+    <string name="image_inpainting_pick_photo">برای انتخاب عکس ضربه بزنید</string>
+    <string name="image_inpainting_change_photo">انتخاب عکس دیگر</string>
+    <string name="image_inpainting_paint_hint">روی چیزی که می‌خواهید حذف شود رنگ بکشید. برای بزرگ‌نمایی با دو انگشت بکشید.</string>
+    <string name="image_inpainting_brush_size">اندازه قلم‌مو</string>
+    <string name="image_inpainting_undo">واگرد</string>
+    <string name="image_inpainting_clear">پاک کردن همه</string>
+    <string name="image_inpainting_erase">پاک کن</string>
+    <string name="image_inpainting_erasing">در حال پاک کردن %1$d از %2$d…</string>
+    <string name="image_inpainting_cpu_note">روی CPU اجرا می‌شود و ممکن است کمی طول بکشد.</string>
+    <string name="image_inpainting_compare">برای مقایسه نگه دارید</string>
+    <string name="image_inpainting_before">قبل</string>
+    <string name="image_inpainting_save">ذخیره</string>
+    <string name="image_inpainting_share">اشتراک‌گذاری</string>
+    <string name="image_inpainting_saved">در گالری ذخیره شد</string>
+    <string name="image_inpainting_save_failed">ذخیره تصویر ممکن نشد</string>
+    <string name="image_inpainting_share_failed">اشتراک‌گذاری تصویر ممکن نشد</string>
+    <string name="image_inpainting_failed">پاک کردن ناموفق بود: %1$s</string>
+    <string name="image_inpainting_open_failed">باز کردن این عکس ممکن نشد</string>
+    <string name="music_live_generation">تولید زنده</string>
+    <string name="music_unlimited_duration">مدت نامحدود</string>
+    <string name="music_locked_screen_supported">از تولید و پخش موسیقی با صفحهٔ قفل‌شده پشتیبانی می‌کند.</string>
+    <string name="music_stop_generation">توقف تولید</string>
+    <string name="music_live_pause">مکث</string>
+    <string name="music_live_resume">ادامه</string>
 </resources>

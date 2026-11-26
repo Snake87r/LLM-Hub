@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "שמור ושוחח";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "הזרמה מהאחסון";
+"flash_streaming_hint" = "עוזר לטעון מודלי MoE גדולים מהזיכרון.";
 "premium_title" = "LLM Hub Premium לכל החיים";
 "premium_subtitle" = "פתח את החווייה המלאה";
 "premium_feature_vibe_coder" = "VibeCoder – מחולל קוד AI";
@@ -901,11 +903,11 @@
 "hf_token_title" = "אסימון Hugging Face";
 "hf_token_subtitle" = "אסימון גישה אישי להורדת מודלים";
 "hf_token_dialog_title" = "אסימון גישה של Hugging Face";
-"hf_token_explanation" = "אם אסימון ברירת המחדל נכשל, מגיע למגבלת קצב או להורדת מודלים הדורשים רישיון מאושר, הזן את אסימון הקריאה האישי שלך מ-huggingface.co/settings/tokens.";
+"hf_token_explanation" = "אופציונלי. הזינו אסימון קריאה אישי מ-huggingface.co/settings/tokens אם ההורדות נתקלות במגבלת קצב או שמודל דורש אישור רישיון.";
 "hf_token_placeholder" = "הזן אסימון אישי (hf_...)";
-"hf_token_using_default" = "בשימוש אסימון ברירת מחדל";
+"hf_token_using_default" = "לא הוגדר אסימון";
 "hf_token_custom_active" = "אסימון מותאם אישית פעיל";
-"hf_token_clear" = "איפוס לברירת מחדל";
+"hf_token_clear" = "הסרת האסימון";
 
 /* Edit Prompt Template */
 "edit" = "ערוך";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA: קובצי SafeTensors או ‎.ckpt של Draw Things. מקודדים ו-VAE: קובצי ‎.ckpt תואמים של Draw Things. הטמעות: SafeTensors. בחרו תחילה את המודל המתאים.";
 "image_extras_android_help" = "LoRA, דילוג CLIP ומקודדים מותאמים דורשים מודל GGUF/SafeTensors מיובא. משקלי QNN/MNN קבועים. LoRA והטמעות: SafeTensors.";
 "image_extras_import_location" = "ייבאו נקודות ביקורת, קובצי LoRA, מקודדים ורשימות הנחיות דרך %1$@ ← %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "סף התאמה";
+"rag_threshold_subtitle" = "עד כמה הזיכרון והמסמכים צריכים להתאים להודעה שלך כדי שישמשו. נמוך יותר מוצא יותר, גבוה יותר מחמיר יותר.";
+"rag_threshold_reset" = "איפוס לברירות המחדל";
+"rag_threshold_similarity_alone" = "דמיון שמספיק לבדו להתאמה";
+"rag_threshold_similarity_with_overlap" = "דמיון כשגם מילים חופפות";
+"rag_threshold_overlap" = "חפיפת מילים נדרשת";
+"thinking_level" = "רמת חשיבה";
+"thinking_level_off" = "כבוי";
+"thinking_level_none" = "ללא";
+"thinking_level_minimal" = "מינימלית";
+"thinking_level_low" = "נמוכה";
+"thinking_level_medium" = "בינונית";
+"thinking_level_high" = "גבוהה";
+"thinking_level_max" = "מרבית";
+
+// Text to Speech
+"feature_text_to_speech" = "הקראת טקסט";
+"feature_text_to_speech_desc" = "הקראת כל טקסט בקול בעזרת הקולות של המכשיר";
+"tts_input_hint" = "הזן או הדבק טקסט כאן...";
+"tts_speak_button" = "הקרא בקול";
+"tts_stop_button" = "עצור הקראה";
+"tts_paste_button" = "הדבק טקסט";
+"tts_clear_button" = "נקה";
+"tts_word_count" = "%d מילים";

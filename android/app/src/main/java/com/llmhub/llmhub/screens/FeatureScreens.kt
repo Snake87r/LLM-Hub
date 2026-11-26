@@ -45,6 +45,7 @@ import com.llmhub.llmhub.components.SelectableMarkdownText
 import com.llmhub.llmhub.components.ThinkingAwareResultContent
 import com.llmhub.llmhub.components.getDisplayContentWithoutThinking
 import com.llmhub.llmhub.data.hasDownloadedVisionProjector
+import com.llmhub.llmhub.data.isGemma4GgufThinking
 import com.llmhub.llmhub.data.isLfm3
 import com.llmhub.llmhub.data.requiresExternalVisionProjector
 import com.llmhub.llmhub.data.hasNativeVoiceSupport
@@ -249,12 +250,14 @@ fun TranslatorScreen(
     val visionEnabled by viewModel.visionEnabled.collectAsState()
     val audioEnabled by viewModel.audioEnabled.collectAsState()
     val enableThinking by viewModel.enableThinking.collectAsState()
+    val flashStreamingTranslator = com.llmhub.llmhub.components.rememberFlashStreamingState(selectedModel)
     val isThinkingOrHarmonyModelTranslator by remember(selectedModel) {
         derivedStateOf {
             val name = selectedModel?.name?.lowercase() ?: ""
             name.contains("thinking") || name.contains("reasoning") ||
                 name.contains("gpt-oss") || name.contains("gpt_oss") ||
-                selectedModel?.isLfm3() == true
+                selectedModel?.isLfm3() == true ||
+                selectedModel?.isGemma4GgufThinking() == true
         }
     }
     
@@ -497,9 +500,17 @@ fun TranslatorScreen(
                         viewModel.loadModel()
                     },
                     onUnloadModel = { viewModel.unloadModel() },
+                    flashStreamingState = flashStreamingTranslator,
                     modifier = Modifier.fillMaxWidth()
                 )
                 
+                // Flash streaming (MoE GGUF models only)
+                if (flashStreamingTranslator.isMoe) {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        com.llmhub.llmhub.components.FlashStreamingModelSwitch(selectedModel, flashStreamingTranslator)
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(8.dp))
                 
                 // Vision toggle
@@ -561,23 +572,12 @@ fun TranslatorScreen(
                 
                 // Thinking toggle (shown only for thinking/reasoning models)
                 if (isThinkingOrHarmonyModelTranslator) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.enable_thinking),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Switch(
-                            checked = enableThinking,
-                            onCheckedChange = { viewModel.setEnableThinking(it) }
-                        )
-                    }
+                    com.llmhub.llmhub.components.ThinkingSwitchOrLevel(
+                        model = selectedModel,
+                        enableThinking = enableThinking,
+                        onEnableThinking = { viewModel.setEnableThinking(it) },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                 }
                 
                 Spacer(modifier = Modifier.height(32.dp))
@@ -2046,6 +2046,7 @@ fun ScamDetectorScreen(
     }
     var maxTokensTextScam by remember(maxTokensValueScam) { mutableStateOf(maxTokensValueScam.toString()) }
     var gpuLayerLimitScam by remember { mutableIntStateOf(GgufLayerLimits.UNKNOWN) }
+    val flashStreamingScam = com.llmhub.llmhub.components.rememberFlashStreamingState(selectedModel)
     var gpuLayersScam by remember(selectedNGpuLayersScam, gpuLayerLimitScam) {
         mutableStateOf((selectedNGpuLayersScam ?: gpuLayerLimitScam).coerceIn(0, gpuLayerLimitScam))
     }
@@ -2133,7 +2134,8 @@ fun ScamDetectorScreen(
                     onBackendSelected = { backend, deviceId -> viewModel.selectBackend(backend, deviceId) },
                     onLoadModel = { viewModel.loadModel() },
                     onUnloadModel = { viewModel.unloadModel() },
-                    filterMultimodalOnly = false
+                    filterMultimodalOnly = false,
+                    flashStreamingState = flashStreamingScam
                 )
                 
                 Spacer(modifier = Modifier.height(8.dp))
@@ -2195,7 +2197,8 @@ fun ScamDetectorScreen(
                         }
 
                         // GPU layers only affect GGUF GPU/NPU loads.
-                        if (isGgufScam && selectedBackend == LlmInference.Backend.GPU) {
+                        // A flash-streamed MoE model reads the prompt on the GPU/NPU and decodes on the CPU: no layers setting.
+                        if (isGgufScam && selectedBackend == LlmInference.Backend.GPU && !flashStreamingScam.active) {
                             Text(
                                 text = stringResource(R.string.gpu_layers_label, gpuLayersScam),
                                 style = MaterialTheme.typography.bodyMedium
@@ -2230,6 +2233,8 @@ fun ScamDetectorScreen(
                                 )
                             }
                         }
+
+                        com.llmhub.llmhub.components.FlashStreamingModelSwitch(selectedModel, flashStreamingScam)
                     }
                 }
 
@@ -2270,26 +2275,15 @@ fun ScamDetectorScreen(
                     val name = model.name.lowercase()
                     name.contains("thinking") || name.contains("reasoning") ||
                         name.contains("gpt-oss") || name.contains("gpt_oss") ||
-                        model.isLfm3()
+                        model.isLfm3() || model.isGemma4GgufThinking()
                 } == true
                 if (isThinkingOrHarmonyModelScam) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.enable_thinking),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Switch(
-                            checked = enableThinkingScam,
-                            onCheckedChange = { viewModel.setEnableThinking(it) }
-                        )
-                    }
+                    com.llmhub.llmhub.components.ThinkingSwitchOrLevel(
+                        model = selectedModel,
+                        enableThinking = enableThinkingScam,
+                        onEnableThinking = { viewModel.setEnableThinking(it) },
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    )
                     Spacer(modifier = Modifier.height(32.dp))
                 }
             }

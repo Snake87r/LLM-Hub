@@ -406,6 +406,14 @@
     <string name="enable_vision">Aktifkan Visi (Dukungan Gambar)</string>
     <string name="enable_audio">Aktifkan Audio (Input Suara)</string>
     <string name="enable_thinking">Aktifkan Pemikiran</string>
+    <string name="thinking_level">Tingkat berpikir</string>
+    <string name="thinking_level_off">Mati</string>
+    <string name="thinking_level_none">Tidak ada</string>
+    <string name="thinking_level_minimal">Minimal</string>
+    <string name="thinking_level_low">Rendah</string>
+    <string name="thinking_level_medium">Sedang</string>
+    <string name="thinking_level_high">Tinggi</string>
+    <string name="thinking_level_max">Maksimal</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 Untuk kinerja yang stabil pada perangkat 7-8GB, pertimbangkan untuk menonaktifkan audio untuk menghemat memori GPU. Visi umumnya lebih stabil.</string>
     
     <!-- General performance tip for all devices -->
@@ -806,6 +814,8 @@
 
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">Streaming dari penyimpanan</string>
+    <string name="flash_streaming_hint">Membantu memuat model MoE yang lebih besar dari RAM.</string>
 
     <!-- Premium / IAP -->
     <string name="premium_title">LLM Hub Premium Seumur Hidup</string>
@@ -1000,11 +1010,11 @@
     <string name="hf_token_title">Token Hugging Face</string>
     <string name="hf_token_subtitle">Token akses pribadi untuk mengunduh model</string>
     <string name="hf_token_dialog_title">Token Akses Hugging Face</string>
-    <string name="hf_token_explanation">Jika token default gagal, mencapai batas penggunaan, atau saat mengunduh model berlisensi yang disetujui, masukkan token baca pribadi Anda dari huggingface.co/settings/tokens.</string>
+    <string name="hf_token_explanation">Opsional. Masukkan token baca pribadi Anda dari huggingface.co/settings/tokens jika unduhan terkena batas laju atau model mewajibkan persetujuan lisensi.</string>
     <string name="hf_token_placeholder">Masukkan token pribadi (hf_...)</string>
-    <string name="hf_token_using_default">Menggunakan token default</string>
+    <string name="hf_token_using_default">Belum ada token</string>
     <string name="hf_token_custom_active">Token khusus aktif</string>
-    <string name="hf_token_clear">Atur ulang ke default</string>
+    <string name="hf_token_clear">Hapus token</string>
     <string name="gguf_vulkan_setting">Backend GPU GGUF</string>
     <string name="crash_recovery_title">Aplikasi tertutup tiba-tiba</string>
     <string name="crash_recovery_message">Coba muat model yang lebih kecil atau gunakan CPU.</string>
@@ -1189,4 +1199,50 @@
     <string name="litert_tts_model_unavailable">Model suara ini tidak tersedia. Selesaikan unduhannya atau pilih mesin TTS lain di Setelan.</string>
     <string name="litert_tts_speech_failed">Tidak dapat menghasilkan suara. Pilih suara atau mesin TTS lain di Setelan.</string>
     <string name="model_system_managed">Dikelola oleh sistem</string>
+    <string name="rag_threshold_title">Ambang kecocokan</string>
+    <string name="rag_threshold_subtitle">Seberapa dekat memori dan dokumen harus cocok dengan pesan Anda agar digunakan. Lebih rendah menemukan lebih banyak, lebih tinggi lebih ketat.</string>
+    <string name="rag_threshold_reset">Kembalikan ke default</string>
+    <string name="rag_threshold_similarity_alone">Kemiripan yang cukup dengan sendirinya</string>
+    <string name="rag_threshold_similarity_with_overlap">Kemiripan saat kata juga cocok</string>
+    <string name="rag_threshold_overlap">Kecocokan kata yang diperlukan</string>
+    <string name="rag_threshold_high_similarity">Kemiripan tinggi</string>
+    <string name="rag_threshold_high_overlap">Kecocokan kata yang diperlukan pada kemiripan tinggi</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">Edit</string>
+    <string name="prompt_template">Template Prompt</string>
+    <string name="edit_prompt_template">Edit Template Prompt</string>
+    <string name="prompt_template_none">Tidak ada (Default)</string>
+    <string name="prompt_template_hint">Gunakan {{SYSTEM}}, {{USER}}, {{ASSISTANT}} sebagai placeholder</string>
+    <string name="feature_image_inpainting">Penghapus Objek</string>
+    <string name="feature_image_inpainting_desc">Hapus objek yang tidak diinginkan dari foto Anda</string>
+    <string name="premium_feature_inpainting">Penghapus Objek – hapus objek yang tidak diinginkan dari foto langsung di perangkat</string>
+    <string name="image_inpainting_models_title">Model Penghapus Objek</string>
+    <string name="image_inpainting_models_description">Model AI yang menghapus objek dari foto dan mengisi latar belakangnya. Cepat cocok untuk objek kecil, HD untuk yang lebih besar (GPU, dengan CPU sebagai cadangan).</string>
+    <string name="image_inpainting_download_model">Unduh Model Penghapus</string>
+    <string name="image_inpainting_download_model_desc">Unduh Cepat (MI-GAN) atau HD (LaMa) untuk menghapus objek dari foto Anda. Semuanya berjalan di perangkat Anda.</string>
+    <string name="image_inpainting_pick_photo">Ketuk untuk memilih foto</string>
+    <string name="image_inpainting_change_photo">Pilih foto lain</string>
+    <string name="image_inpainting_paint_hint">Warnai bagian yang ingin dihapus. Cubit dengan dua jari untuk zoom.</string>
+    <string name="image_inpainting_brush_size">Ukuran kuas</string>
+    <string name="image_inpainting_undo">Urungkan</string>
+    <string name="image_inpainting_clear">Bersihkan</string>
+    <string name="image_inpainting_erase">Hapus</string>
+    <string name="image_inpainting_erasing">Menghapus %1$d dari %2$d…</string>
+    <string name="image_inpainting_cpu_note">Berjalan di CPU. Ini mungkin perlu waktu.</string>
+    <string name="image_inpainting_compare">Tahan untuk membandingkan</string>
+    <string name="image_inpainting_before">Sebelum</string>
+    <string name="image_inpainting_save">Simpan</string>
+    <string name="image_inpainting_share">Bagikan</string>
+    <string name="image_inpainting_saved">Tersimpan di galeri</string>
+    <string name="image_inpainting_save_failed">Gagal menyimpan gambar</string>
+    <string name="image_inpainting_share_failed">Gagal membagikan gambar</string>
+    <string name="image_inpainting_failed">Gagal menghapus: %1$s</string>
+    <string name="image_inpainting_open_failed">Foto ini tidak dapat dibuka</string>
+    <string name="music_live_generation">Pembuatan langsung</string>
+    <string name="music_unlimited_duration">Durasi tanpa batas</string>
+    <string name="music_locked_screen_supported">Mendukung pembuatan dan pemutaran musik saat layar terkunci.</string>
+    <string name="music_stop_generation">Hentikan pembuatan</string>
+    <string name="music_live_pause">Jeda</string>
+    <string name="music_live_resume">Lanjutkan</string>
 </resources>

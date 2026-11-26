@@ -651,6 +651,8 @@
 "backend_npu" = "NPU (Hexagon)";
 "gpu_layers_label" = "GPU लेयर्स: %1$d";
 "gpu_layers_hint" = "GPU/NPU पर ऑफलोड की गई लेयर्स। 0 = केवल CPU, 999 = सभी लेयर्स";
+"flash_streaming_title" = "स्टोरेज से स्ट्रीमिंग";
+"flash_streaming_hint" = "RAM से बड़े MoE मॉडल लोड करने में मदद करता है।";
 "thinking_toggle_label" = "सोचना सक्षम करें";
 "gpu_not_supported" = "इस मॉडल द्वारा GPU समर्थित नहीं है";
 "load_model" = "मॉडल लोड करें";
@@ -913,11 +915,11 @@
 "hf_token_title" = "Hugging Face टोकन";
 "hf_token_subtitle" = "मॉडल डाउनलोड के लिए व्यक्तिगत एक्सेस टोकन";
 "hf_token_dialog_title" = "Hugging Face एक्सेस टोकन";
-"hf_token_explanation" = "यदि डिफ़ॉल्ट टोकन विफल होता है, सीमा समाप्त होती है, या लाइसेंस-स्वीकृत मॉडल डाउनलोड करने के लिए, huggingface.co/settings/tokens से अपना व्यक्तिगत रीड टोकन दर्ज करें।";
+"hf_token_explanation" = "वैकल्पिक। अगर डाउनलोड रेट लिमिट से रुकें या किसी मॉडल के लिए लाइसेंस स्वीकार करना ज़रूरी हो, तो huggingface.co/settings/tokens से अपना निजी रीड टोकन डालें।";
 "hf_token_placeholder" = "व्यक्तिगत टोकन दर्ज करें (hf_...)";
-"hf_token_using_default" = "डिफ़ॉल्ट टोकन का उपयोग हो रहा है";
+"hf_token_using_default" = "कोई टोकन सेट नहीं है";
 "hf_token_custom_active" = "कस्टम टोकन सक्रिय है";
-"hf_token_clear" = "डिफ़ॉल्ट पर रीसेट करें";
+"hf_token_clear" = "टोकन हटाएं";
 
 /* Edit Prompt Template */
 "edit" = "संपादित करें";
@@ -1009,3 +1011,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors या Draw Things .ckpt। एनकोडर/VAE: संगत Draw Things .ckpt। एम्बेडिंग: SafeTensors। पहले उपयुक्त मॉडल चुनें।";
 "image_extras_android_help" = "LoRA, CLIP स्किप और कस्टम एनकोडर के लिए आयात किया गया GGUF/SafeTensors चेकपॉइंट आवश्यक है। QNN/MNN के वज़न स्थिर हैं। LoRA/एम्बेडिंग: SafeTensors।";
 "image_extras_import_location" = "चेकपॉइंट, LoRA, एन्कोडर और प्रॉम्प्ट सूचियाँ %1$@ → %2$@ में इम्पोर्ट करें।";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "मिलान सीमा";
+"rag_threshold_subtitle" = "मेमोरी और दस्तावेज़ों को इस्तेमाल होने के लिए आपके संदेश से कितना मेल खाना चाहिए। कम मान ज़्यादा ढूँढता है, ज़्यादा मान सख़्त है।";
+"rag_threshold_reset" = "डिफ़ॉल्ट पर रीसेट करें";
+"rag_threshold_similarity_alone" = "अकेले मिलान के लिए समानता";
+"rag_threshold_similarity_with_overlap" = "जब शब्द भी मेल खाएँ तब समानता";
+"rag_threshold_overlap" = "ज़रूरी शब्द मेल";
+"thinking_level" = "सोचने का स्तर";
+"thinking_level_off" = "बंद";
+"thinking_level_none" = "कोई नहीं";
+"thinking_level_minimal" = "न्यूनतम";
+"thinking_level_low" = "कम";
+"thinking_level_medium" = "मध्यम";
+"thinking_level_high" = "उच्च";
+"thinking_level_max" = "अधिकतम";
+
+// Text to Speech
+"feature_text_to_speech" = "पाठ से वाक्";
+"feature_text_to_speech_desc" = "अपने डिवाइस की आवाज़ों से कोई भी टेक्स्ट पढ़कर सुनें";
+"tts_input_hint" = "यहाँ पाठ दर्ज करें या पेस्ट करें...";
+"tts_speak_button" = "बोलकर पढ़ें";
+"tts_stop_button" = "पढ़ना रोकें";
+"tts_paste_button" = "पाठ पेस्ट करें";
+"tts_clear_button" = "साफ़ करें";
+"tts_word_count" = "%d शब्द";

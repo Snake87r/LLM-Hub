@@ -651,6 +651,8 @@
 "backend_npu" = "NPU (Hình lục giác)";
 "gpu_layers_label" = "Lớp GPU:%1$d";
 "gpu_layers_hint" = "Các lớp được tải xuống GPU/NPU. 0 = chỉ CPU, 999 = tất cả các lớp";
+"flash_streaming_title" = "Truyền từ bộ nhớ trong";
+"flash_streaming_hint" = "Giúp tải các mô hình MoE lớn hơn RAM.";
 "thinking_toggle_label" = "Kích hoạt tư duy";
 "gpu_not_supported" = "GPU không được hỗ trợ bởi model này";
 "load_model" = "Tải mô hình";
@@ -908,11 +910,11 @@
 "hf_token_title" = "Mã Hugging Face";
 "hf_token_subtitle" = "Mã truy cập cá nhân để tải xuống mô hình";
 "hf_token_dialog_title" = "Mã truy cập Hugging Face";
-"hf_token_explanation" = "Nếu mã mặc định bị lỗi, đạt giới hạn tốc độ hoặc khi tải mô hình cần chấp nhận giấy phép, hãy nhập mã đọc cá nhân từ huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Không bắt buộc. Nhập mã đọc cá nhân từ huggingface.co/settings/tokens nếu lượt tải bị giới hạn tốc độ hoặc mô hình yêu cầu chấp nhận giấy phép.";
 "hf_token_placeholder" = "Nhập mã cá nhân (hf_...)";
-"hf_token_using_default" = "Đang dùng mã mặc định";
+"hf_token_using_default" = "Chưa đặt mã";
 "hf_token_custom_active" = "Mã tùy chỉnh đang hoạt động";
-"hf_token_clear" = "Đặt lại về mặc định";
+"hf_token_clear" = "Xóa mã";
 
 /* Edit Prompt Template */
 "edit" = "Chỉnh sửa";
@@ -1004,3 +1006,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors hoặc .ckpt của Draw Things. Bộ mã hóa/VAE: .ckpt tương thích của Draw Things. Embedding: SafeTensors. Hãy chọn mô hình phù hợp trước.";
 "image_extras_android_help" = "LoRA, bỏ qua lớp CLIP và bộ mã hóa tùy chỉnh cần checkpoint GGUF/SafeTensors đã nhập. Trọng số QNN/MNN là cố định. LoRA/embedding: SafeTensors.";
 "image_extras_import_location" = "Nhập checkpoint, LoRA, bộ mã hóa và danh sách prompt tại %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Ngưỡng khớp";
+"rag_threshold_subtitle" = "Bộ nhớ và tài liệu cần khớp với tin nhắn của bạn đến mức nào để được sử dụng. Thấp hơn tìm được nhiều hơn, cao hơn thì chặt chẽ hơn.";
+"rag_threshold_reset" = "Đặt lại mặc định";
+"rag_threshold_similarity_alone" = "Độ tương đồng đủ để tự khớp";
+"rag_threshold_similarity_with_overlap" = "Độ tương đồng khi từ ngữ cũng trùng";
+"rag_threshold_overlap" = "Mức trùng từ cần thiết";
+"thinking_level" = "Mức suy nghĩ";
+"thinking_level_off" = "Tắt";
+"thinking_level_none" = "Không";
+"thinking_level_minimal" = "Tối thiểu";
+"thinking_level_low" = "Thấp";
+"thinking_level_medium" = "Trung bình";
+"thinking_level_high" = "Cao";
+"thinking_level_max" = "Tối đa";
+
+// Text to Speech
+"feature_text_to_speech" = "Văn bản thành giọng nói";
+"feature_text_to_speech_desc" = "Đọc to mọi văn bản bằng giọng nói trên thiết bị của bạn";
+"tts_input_hint" = "Nhập hoặc dán văn bản vào đây...";
+"tts_speak_button" = "Đọc to";
+"tts_stop_button" = "Dừng đọc";
+"tts_paste_button" = "Dán văn bản";
+"tts_clear_button" = "Xóa";
+"tts_word_count" = "%d từ";

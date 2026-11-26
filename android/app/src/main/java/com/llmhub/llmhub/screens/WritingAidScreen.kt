@@ -30,6 +30,7 @@ import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import com.llmhub.llmhub.LlmHubApplication
 import com.llmhub.llmhub.R
 import com.llmhub.llmhub.data.GgufLayerLimits
+import com.llmhub.llmhub.data.isGemma4GgufThinking
 import com.llmhub.llmhub.data.isLfm3
 import com.llmhub.llmhub.components.ModelSelectorCard
 import com.llmhub.llmhub.components.ThinkingAwareResultContent
@@ -80,6 +81,7 @@ fun WritingAidScreen(
     }
     var maxTokensText by remember(maxTokensValue) { mutableStateOf(maxTokensValue.toString()) }
     var gpuLayerLimit by remember { mutableIntStateOf(GgufLayerLimits.UNKNOWN) }
+    val flashStreaming = com.llmhub.llmhub.components.rememberFlashStreamingState(selectedModel)
     var gpuLayers by remember(selectedNGpuLayers, gpuLayerLimit) {
         mutableStateOf((selectedNGpuLayers ?: gpuLayerLimit).coerceIn(0, gpuLayerLimit))
     }
@@ -100,7 +102,8 @@ fun WritingAidScreen(
             val name = selectedModel?.name?.lowercase() ?: ""
             name.contains("thinking") || name.contains("reasoning") ||
                 name.contains("gpt-oss") || name.contains("gpt_oss") ||
-                selectedModel?.isLfm3() == true
+                selectedModel?.isLfm3() == true ||
+                selectedModel?.isGemma4GgufThinking() == true
         }
     }
     
@@ -170,6 +173,7 @@ fun WritingAidScreen(
                         viewModel.loadModel()
                     },
                     onUnloadModel = { viewModel.unloadModel() },
+                    flashStreamingState = flashStreaming,
                     filterMultimodalOnly = false,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -234,7 +238,8 @@ fun WritingAidScreen(
                         }
 
                         // GPU layers only affect GGUF GPU/NPU loads.
-                        if (isGguf && selectedBackend == LlmInference.Backend.GPU) {
+                        // A flash-streamed MoE model reads the prompt on the GPU/NPU and decodes on the CPU: no layers setting.
+                        if (isGguf && selectedBackend == LlmInference.Backend.GPU && !flashStreaming.active) {
                             Text(
                                 text = stringResource(R.string.gpu_layers_label, gpuLayers),
                                 style = MaterialTheme.typography.bodyMedium
@@ -269,6 +274,8 @@ fun WritingAidScreen(
                                 )
                             }
                         }
+
+                        com.llmhub.llmhub.components.FlashStreamingModelSwitch(selectedModel, flashStreaming)
                     }
                 }
 
@@ -311,23 +318,12 @@ fun WritingAidScreen(
                 }
                                 // Thinking toggle (shown only for thinking/reasoning models)
                 if (isThinkingOrHarmonyModel) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stringResource(R.string.enable_thinking),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Switch(
-                            checked = enableThinking,
-                            onCheckedChange = { viewModel.setEnableThinking(it) }
-                        )
-                    }
+                    com.llmhub.llmhub.components.ThinkingSwitchOrLevel(
+                        model = selectedModel,
+                        enableThinking = enableThinking,
+                        onEnableThinking = { viewModel.setEnableThinking(it) },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                 }
                                 Spacer(modifier = Modifier.height(32.dp))
             }

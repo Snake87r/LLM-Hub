@@ -649,6 +649,8 @@
 "backend_npu" = "NPU (驍龍 Hexagon)";
 "gpu_layers_label" = "GPU 層數: %1$d";
 "gpu_layers_hint" = "解除安裝至 GPU/NPU 的層。0 表示僅 CPU 處理，999 表示所有層";
+"flash_streaming_title" = "從儲存空間串流載入";
+"flash_streaming_hint" = "協助載入比記憶體更大的 MoE 模型。";
 "thinking_toggle_label" = "啟用深度思考";
 "gpu_not_supported" = "GPU 不支援該模型";
 "load_model" = "載入模型";
@@ -909,11 +911,11 @@
 "hf_token_title" = "Hugging Face 權杖";
 "hf_token_subtitle" = "下載模型的個人存取權杖";
 "hf_token_dialog_title" = "Hugging Face 存取權杖";
-"hf_token_explanation" = "若預設權杖失效、達到請求頻率上限，或下載需同意授權協議的模型，請輸入您在 huggingface.co/settings/tokens 取得的個人讀取權杖。";
+"hf_token_explanation" = "選填。若下載遇到速率限制，或模型需要先同意授權條款，請輸入你在 huggingface.co/settings/tokens 取得的個人讀取權杖。";
 "hf_token_placeholder" = "輸入個人權杖 (hf_...)";
-"hf_token_using_default" = "使用預設權杖";
+"hf_token_using_default" = "未設定權杖";
 "hf_token_custom_active" = "自訂權杖已啟用";
-"hf_token_clear" = "重設為預設值";
+"hf_token_clear" = "移除權杖";
 
 /* Edit Prompt Template */
 "edit" = "編輯";
@@ -1005,3 +1007,29 @@
 "image_extras_ios_help" = "LoRA：SafeTensors 或 Draw Things .ckpt。編碼器／VAE：相容的 Draw Things .ckpt。嵌入：SafeTensors。請先選取對應的模型。";
 "image_extras_android_help" = "LoRA、CLIP 跳過層數及自訂編碼器需要匯入 GGUF／SafeTensors 基礎模型。QNN／MNN 權重固定。LoRA／嵌入：SafeTensors。";
 "image_extras_import_location" = "在 %1$@ → %2$@ 中匯入檢查點、LoRA、編碼器和提示詞清單。";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "比對門檻";
+"rag_threshold_subtitle" = "記憶和文件需要與你的訊息相符到什麼程度才會被使用。越低找到越多，越高越嚴格。";
+"rag_threshold_reset" = "恢復預設值";
+"rag_threshold_similarity_alone" = "單獨即可比對的相似度";
+"rag_threshold_similarity_with_overlap" = "詞語也重疊時的相似度";
+"rag_threshold_overlap" = "所需詞語重疊度";
+"thinking_level" = "思考程度";
+"thinking_level_off" = "關閉";
+"thinking_level_none" = "無";
+"thinking_level_minimal" = "最低";
+"thinking_level_low" = "低";
+"thinking_level_medium" = "中";
+"thinking_level_high" = "高";
+"thinking_level_max" = "最高";
+
+// Text to Speech
+"feature_text_to_speech" = "文字朗讀";
+"feature_text_to_speech_desc" = "用裝置內建的語音朗讀任何文字";
+"tts_input_hint" = "在此輸入或貼上文字...";
+"tts_speak_button" = "朗讀";
+"tts_stop_button" = "停止朗讀";
+"tts_paste_button" = "貼上文字";
+"tts_clear_button" = "清除";
+"tts_word_count" = "%d 個字";

@@ -1989,6 +1989,7 @@ class ChatViewModel: ObservableObject {
         let isLlama      = modelName.contains("llama") || modelName.contains("mistral")
         let isLlama3     = isLlama && (modelName.contains("llama-3") || modelName.contains("llama 3") || modelName.contains("llama-3."))
         let isHarmonyModel = modelName.contains("gpt-oss") || modelName.contains("gpt_oss")
+        let isInkling = InklingFormat.isInklingName(modelName)
         let isMuseGlimmer = currentModel?.chatTemplateFamily == .museGlimmer
         let isGranite42  = modelName.contains("granite-4.2") || modelName.contains("granite 4.2")
         let isGranite    = modelName.contains("granite") && !isGranite42
@@ -2077,7 +2078,8 @@ class ChatViewModel: ObservableObject {
             var harmonyParts: [String] = []
             let systemContent = ragPrefix?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let effectiveSystem = systemContent.isEmpty ? "You are a helpful assistant." : systemContent
-            harmonyParts.append("<|start|>system<|message|>\(effectiveSystem)<|end|>")
+            harmonyParts.append(ThinkingLevels.harmonySystemHeader(thinkingEnabled: modelSupportsThinking && enableThinking))
+            harmonyParts.append(ThinkingLevels.harmonyDeveloper(effectiveSystem))
 
             for msg in history {
                 let rawContent = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2104,6 +2106,29 @@ class ChatViewModel: ObservableObject {
             return parts.joined()
         }
 
+        // Inkling 2: one block per message, the thinking switch as a system block, and no generation prompt.
+        if isInkling {
+            var inklingParts: [String] = []
+            if let rag = ragPrefix?.trimmingCharacters(in: .whitespacesAndNewlines), !rag.isEmpty {
+                inklingParts.append(InklingFormat.systemBlock(rag))
+            }
+            inklingParts.append(InklingFormat.effortBlock(thinkingEnabled: modelSupportsThinking && enableThinking))
+            for msg in history {
+                let rawContent = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                if msg.isFromUser {
+                    guard !rawContent.isEmpty else { continue }
+                    inklingParts.append(InklingFormat.userBlock(rawContent))
+                } else {
+                    let answer = getDisplayContentWithoutThinking(rawContent)
+                    guard !answer.isEmpty else { continue }
+                    inklingParts.append(InklingFormat.modelBlock(answer))
+                }
+            }
+            inklingParts.append(InklingFormat.userBlock(currentUserPrompt))
+            parts.append(contentsOf: inklingParts)
+            return parts.joined()
+        }
+
         // Muse Glimmer uses Meta's Onyx/ATEM template. It is not ChatML and it
         // does not understand the plain `User:` / `Assistant:` fallback. Keep
         // this byte-for-byte compatible with the upstream tokenizer template's
@@ -2119,7 +2144,7 @@ class ChatViewModel: ObservableObject {
             let validRecipients = enableThinking ? "\"self\", \"user\"" : "\"user\""
             var museParts = [
                 "<|begin_of_text|>",
-                "<|start|>system<|message|>\(effectiveSystem)\nKnowledge cutoff: 2026-01-04.\nCurrent date: \(currentDate).\n\nReasoning strength: high.\n\n# Valid recipients: \(validRecipients).<|eot|>"
+                "<|start|>system<|message|>\(effectiveSystem)\nKnowledge cutoff: 2026-01-04.\nCurrent date: \(currentDate).\n\nReasoning strength: \(ThinkingLevels.museStrength).\n\n# Valid recipients: \(validRecipients).<|eot|>"
             ]
 
             for msg in history {
@@ -2240,7 +2265,7 @@ class ChatViewModel: ObservableObject {
         } else if isLlama {
             parts.append("[INST] \(currentUserPrompt) [/INST]")
         } else if isGranite42 {
-            parts.append("<|im_start|>user\n\(currentUserPrompt)<|im_end|>")
+            parts.append("<|im_start|>user\n\(ThinkingLevels.graniteUser(currentUserPrompt, thinkingEnabled: modelSupportsThinking && enableThinking))<|im_end|>")
             if modelSupportsThinking && enableThinking {
                 parts.append("<|im_start|>assistant\n<think>\n")
             } else {

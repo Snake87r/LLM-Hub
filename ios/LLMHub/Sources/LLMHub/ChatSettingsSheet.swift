@@ -8,11 +8,27 @@ enum GGUFLayerLimits {
     static let unknown = 999
 
     static func read(from url: URL) -> Int? {
-        readInteger(from: url, suffix: "block_count", offset: 1)
+        guard let blocks = readInteger(from: url, suffix: "block_count", offset: 1) else { return nil }
+        return blocks + loopedLayers(url)
+    }
+
+    /// A looped architecture (Inkling 2: <arch>.loop.count passes over layers [loop.start, loop.end)) has llama.cpp
+    /// layers for every extra pass: Inkling 2 Mini's 24 blocks are 48 layers, and offloading "all" 25 put half the
+    /// model on the CPU, where its image input came out as noise.
+    private static func loopedLayers(_ url: URL) -> Int {
+        guard let passes = readInteger(from: url, suffix: "loop.count", offset: 0), passes > 1,
+              let start = readInteger(from: url, suffix: "loop.start", offset: 0),
+              let end = readInteger(from: url, suffix: "loop.end", offset: 0), end > start else { return 0 }
+        return (passes - 1) * (end - start)
     }
 
     static func readContextLength(from url: URL) -> Int? {
         readInteger(from: url, suffix: "context_length", offset: 0)
+    }
+
+    /// True for a mixture-of-experts GGUF: its header lists more than one expert per layer.
+    static func isMoe(_ url: URL) -> Bool {
+        (readInteger(from: url, suffix: "expert_count", offset: 0) ?? 0) > 1
     }
 
     private static func readInteger(from url: URL, suffix: String, offset: Int) -> Int? {
@@ -132,6 +148,7 @@ struct ChatSettingsSheet: View {
     @State private var draftTemperature: Double = 1.0
     @State private var draftSystemPrompt: String = ""
     @State private var gpuLayersTemp: Double = 999
+    @State private var flashStreamingActive = false
     @State private var gpuLayerLimit: Double = 999
     @State private var cachedModels: [AIModel] = []
     
@@ -211,12 +228,16 @@ struct ChatSettingsSheet: View {
                             ConfigSlider(title: settings.localized("temperature"), value: $draftTemperature, range: 0...2, format: "%.2f", onCommit: applyDraftToViewModel)
 
                             if let model = currentModel, model.modelFormat == .gguf {
-                                GPULayersSlider(
-                                    value: $gpuLayersTemp,
-                                    maxLayers: gpuLayerLimit,
-                                    label: settings.localized("gpu_layers_label"),
-                                    onCommit: { saveGpuLayers(gpuLayersTemp) }
-                                )
+                                // A flash-streamed MoE model reads the prompt on the GPU and decodes on the CPU: no layers setting.
+                                if !flashStreamingActive {
+                                    GPULayersSlider(
+                                        value: $gpuLayersTemp,
+                                        maxLayers: gpuLayerLimit,
+                                        label: settings.localized("gpu_layers_label"),
+                                        onCommit: { saveGpuLayers(gpuLayersTemp) }
+                                    )
+                                }
+                                FlashStreamingToggle(model: model, active: $flashStreamingActive)
                             }
 
                             HStack {
@@ -293,7 +314,9 @@ struct ChatSettingsSheet: View {
                                 if model.supportsAudio {
                                     ToggleTile(title: settings.localized("enable_audio"), isOn: $vm.enableAudio, icon: "mic.fill")
                                 }
-                                if model.supportsThinking {
+                                if model.supportsThinking, let family = ThinkingLevels.family(model.name) {
+                                    ThinkingLevelTile(family: family, enableThinking: $vm.enableThinking)
+                                } else if model.supportsThinking {
                                     ToggleTile(title: settings.localized("enable_thinking"), isOn: $vm.enableThinking, icon: "brain")
                                 }
                                 if model.name.contains("Gemma 4") && model.modelFormat == .litertlm {
@@ -628,6 +651,45 @@ struct GPULayersSlider: View {
     }
 }
 
+/// The flash streaming switch, shown only for a MoE GGUF. On (the default) the experts are read from storage as tokens
+/// need them, so a MoE model larger than the device's memory runs; it applies from the next model load. `active` is
+/// whether flash streaming will be used (MoE and on), for the caller to hide the GPU layers setting.
+struct FlashStreamingToggle: View {
+    let model: AIModel
+    @Binding var active: Bool
+    @EnvironmentObject var settings: AppSettings
+    @State private var isMoe = false
+    @State private var isOn = true
+
+    var body: some View {
+        Group {
+            if isMoe {
+                ToggleTile(
+                    title: settings.localized("flash_streaming_title"),
+                    subtitle: settings.localized("flash_streaming_hint"),
+                    isOn: $isOn,
+                    icon: "internaldrive"
+                )
+                .onChange(of: isOn) { _, value in
+                    UserDefaults.standard.set(value, forKey: LLMBackend.flashStreamingKey(for: model))
+                    active = isMoe && value
+                }
+            } else {
+                // A real (zero-height) view: SwiftUI never starts the task below on an empty view, which left
+                // the MoE check unrun and the switch hidden.
+                Color.clear.frame(height: 0)
+            }
+        }
+        .task(id: model.id) {
+            let key = LLMBackend.flashStreamingKey(for: model)
+            isOn = UserDefaults.standard.object(forKey: key) as? Bool ?? true
+            guard let path = try? LLMBackend.shared.resolveModelGGUFPath(for: model) else { isMoe = false; active = false; return }
+            isMoe = await Task.detached(priority: .utility) { GGUFLayerLimits.isMoe(URL(fileURLWithPath: path)) }.value
+            active = isMoe && isOn
+        }
+    }
+}
+
 struct ToggleTile: View {
     let title: String
     var subtitle: String? = nil
@@ -656,6 +718,64 @@ struct ToggleTile: View {
                 .labelsHidden()
                 .tint(ApolloPalette.accentStrong)
                 .padding(.top, subtitle == nil ? 0 : 2)
+        }
+    }
+}
+
+/// A thinking level in place of the thinking switch, for models whose template takes one (ThinkingLevels). The first
+/// choice (None; for Inkling 2 it asks for effort 0 and may still think) sends the model's thinking-off
+/// prompt; the other levels turn thinking on at that level, saved for the next reply.
+struct ThinkingLevelTile: View {
+    @EnvironmentObject var settings: AppSettings
+    let family: ThinkingLevels.Family
+    @Binding var enableThinking: Bool
+    @State private var effort: Double
+
+    init(family: ThinkingLevels.Family, enableThinking: Binding<Bool>) {
+        self.family = family
+        _enableThinking = enableThinking
+        _effort = State(initialValue: ThinkingLevels.savedEffort(family))
+    }
+
+    private var levels: [ThinkingLevels.Level] { ThinkingLevels.levels(family) }
+
+    private var selected: Int {
+        guard enableThinking else { return 0 }
+        return (1..<levels.count).min(by: { abs(levels[$0].effort - effort) < abs(levels[$1].effort - effort) }) ?? 1
+    }
+
+    var body: some View {
+        HStack {
+            Image(systemName: "brain")
+                .foregroundColor(enableThinking ? ApolloPalette.accentStrong : .white.opacity(0.58))
+                .frame(width: 24)
+            Text(settings.localized("thinking_level"))
+                .font(.subheadline)
+                .foregroundColor(.white)
+            Spacer()
+            Menu {
+                ForEach(Array(levels.enumerated()), id: \.offset) { index, level in
+                    Button {
+                        enableThinking = index > 0
+                        if index > 0 {
+                            effort = level.effort
+                            ThinkingLevels.setSavedEffort(family, level.effort)
+                        }
+                    } label: {
+                        if index == selected {
+                            Label(settings.localized(level.labelKey), systemImage: "checkmark")
+                        } else {
+                            Text(settings.localized(level.labelKey))
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(settings.localized(levels[selected].labelKey))
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .foregroundColor(ApolloPalette.accentStrong)
+            }
         }
     }
 }

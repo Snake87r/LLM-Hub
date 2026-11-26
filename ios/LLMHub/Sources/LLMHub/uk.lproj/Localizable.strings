@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "Зберегти та спілкуватися";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "Потокове читання з накопичувача";
+"flash_streaming_hint" = "Допомагає завантажувати MoE-моделі, більші за обсяг ОЗП.";
 "premium_title" = "LLM Hub Premium (Назавжди)";
 "premium_subtitle" = "Відкрийте повний доступ";
 "premium_feature_vibe_coder" = "VibeCoder — генератор коду на ШІ";
@@ -901,11 +903,11 @@
 "hf_token_title" = "Токен Hugging Face";
 "hf_token_subtitle" = "Особистий токен доступу для завантаження моделей";
 "hf_token_dialog_title" = "Токен доступу Hugging Face";
-"hf_token_explanation" = "Якщо стандартний токен не працює, вичерпав ліміти або для завантаження ліцензованих моделей введіть свій особистий токен читання з huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Необов'язково. Введіть особистий токен читання з huggingface.co/settings/tokens, якщо завантаження впираються в ліміт запитів або модель вимагає прийняти ліцензію.";
 "hf_token_placeholder" = "Введіть особистий токен (hf_...)";
-"hf_token_using_default" = "Використовується стандартний токен";
+"hf_token_using_default" = "Токен не задано";
 "hf_token_custom_active" = "Користувацький токен активний";
-"hf_token_clear" = "Скинути до стандартного";
+"hf_token_clear" = "Видалити токен";
 
 /* Edit Prompt Template */
 "edit" = "Редагувати";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors або .ckpt Draw Things. Кодувальники/VAE: сумісні .ckpt Draw Things. Ембеддинги: SafeTensors. Спочатку виберіть відповідну модель.";
 "image_extras_android_help" = "Для LoRA, пропуску шарів CLIP і власних кодувальників потрібен імпортований чекпойнт GGUF/SafeTensors. Ваги QNN/MNN фіксовані. LoRA/ембеддинги: SafeTensors.";
 "image_extras_import_location" = "Імпортуйте чекпойнти, LoRA, енкодери та списки промптів у розділі %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Поріг збігу";
+"rag_threshold_subtitle" = "Наскільки пам'ять і документи мають збігатися з вашим повідомленням, щоб їх використали. Нижчий знаходить більше, вищий суворіший.";
+"rag_threshold_reset" = "Скинути до типових";
+"rag_threshold_similarity_alone" = "Схожість, достатня сама по собі";
+"rag_threshold_similarity_with_overlap" = "Схожість, коли збігаються й слова";
+"rag_threshold_overlap" = "Потрібний збіг слів";
+"thinking_level" = "Рівень міркувань";
+"thinking_level_off" = "Вимк.";
+"thinking_level_none" = "Немає";
+"thinking_level_minimal" = "Мінімальний";
+"thinking_level_low" = "Низький";
+"thinking_level_medium" = "Середній";
+"thinking_level_high" = "Високий";
+"thinking_level_max" = "Максимальний";
+
+// Text to Speech
+"feature_text_to_speech" = "Озвучення тексту";
+"feature_text_to_speech_desc" = "Озвучуйте будь-який текст голосами вашого пристрою";
+"tts_input_hint" = "Введіть або вставте текст сюди...";
+"tts_speak_button" = "Читати вголос";
+"tts_stop_button" = "Зупинити читання";
+"tts_paste_button" = "Вставити текст";
+"tts_clear_button" = "Очистити";
+"tts_word_count" = "Слів: %d";

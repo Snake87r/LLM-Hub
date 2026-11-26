@@ -419,6 +419,14 @@
     <string name="enable_vision">启用视觉 (图片分析能力)</string>
     <string name="enable_audio">启用音频 (语音识别能力)</string>
     <string name="enable_thinking">启用深度思考</string>
+    <string name="thinking_level">思考程度</string>
+    <string name="thinking_level_off">关闭</string>
+    <string name="thinking_level_none">无</string>
+    <string name="thinking_level_minimal">最低</string>
+    <string name="thinking_level_low">低</string>
+    <string name="thinking_level_medium">中</string>
+    <string name="thinking_level_high">高</string>
+    <string name="thinking_level_max">最高</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 在 7–8 GB 内存设备上为获得稳定性能，建议禁用音频以节省显存。</string>
     
     <!-- General performance tip for all devices -->
@@ -741,6 +749,8 @@
     <string name="backend_npu">NPU (骁龙 Hexagon)</string>
     <string name="gpu_layers_label">GPU 层数: %1$d</string>
     <string name="gpu_layers_hint">卸载至 GPU/NPU 的层。0 表示仅 CPU 处理，999 表示所有层</string>
+    <string name="flash_streaming_title">从存储流式加载</string>
+    <string name="flash_streaming_hint">帮助加载比内存更大的 MoE 模型。</string>
     <string name="thinking_toggle_label">启用深度思考</string>
     <string name="gpu_not_supported">GPU 不支持该模型</string>
     <string name="load_model">载入模型</string>
@@ -1006,11 +1016,11 @@
     <string name="hf_token_title">Hugging Face 權杖</string>
     <string name="hf_token_subtitle">下載模型的個人存取權杖</string>
     <string name="hf_token_dialog_title">Hugging Face 存取權杖</string>
-    <string name="hf_token_explanation">若預設權杖失效、達到請求頻率上限，或下載需同意授權協議的模型，請輸入您在 huggingface.co/settings/tokens 取得的個人讀取權杖。</string>
+    <string name="hf_token_explanation">選填。若下載遇到速率限制，或模型需要先同意授權條款，請輸入你在 huggingface.co/settings/tokens 取得的個人讀取權杖。</string>
     <string name="hf_token_placeholder">輸入個人權杖 (hf_...)</string>
-    <string name="hf_token_using_default">使用預設權杖</string>
+    <string name="hf_token_using_default">未設定權杖</string>
     <string name="hf_token_custom_active">自訂權杖已啟用</string>
-    <string name="hf_token_clear">重設為預設值</string>
+    <string name="hf_token_clear">移除權杖</string>
     <string name="gguf_vulkan_setting">GGUF GPU 后端</string>
     <string name="crash_recovery_title">应用意外关闭</string>
     <string name="crash_recovery_message">请尝试加载更小的模型或使用 CPU。</string>
@@ -1195,4 +1205,50 @@
     <string name="litert_tts_model_unavailable">此语音模型不可用。请完成下载，或在设置中选择其他 TTS 引擎。</string>
     <string name="litert_tts_speech_failed">无法生成语音。请在设置中选择其他语音或 TTS 引擎。</string>
     <string name="model_system_managed">由系统管理</string>
+    <string name="rag_threshold_title">匹配阈值</string>
+    <string name="rag_threshold_subtitle">记忆和文档需要与您的消息匹配到什么程度才会被使用。越低找到的越多，越高越严格。</string>
+    <string name="rag_threshold_reset">恢复默认值</string>
+    <string name="rag_threshold_similarity_alone">单独即可匹配的相似度</string>
+    <string name="rag_threshold_similarity_with_overlap">词语也重合时的相似度</string>
+    <string name="rag_threshold_overlap">所需词语重合度</string>
+    <string name="rag_threshold_high_similarity">高相似度</string>
+    <string name="rag_threshold_high_overlap">高相似度时所需词语重合度</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">编辑</string>
+    <string name="prompt_template">提示词模板</string>
+    <string name="edit_prompt_template">编辑提示词模板</string>
+    <string name="prompt_template_none">无（默认）</string>
+    <string name="prompt_template_hint">使用 {{SYSTEM}}、{{USER}}、{{ASSISTANT}} 作为占位符</string>
+    <string name="feature_image_inpainting">物体消除</string>
+    <string name="feature_image_inpainting_desc">去除照片中多余的物体</string>
+    <string name="premium_feature_inpainting">物体消除 – 在设备上直接去除照片中多余的物体</string>
+    <string name="image_inpainting_models_title">物体消除模型</string>
+    <string name="image_inpainting_models_description">可移除照片中的物体并自动补全背景的 AI 模型。“快速”适合小物体，“高清”适合较大的物体（优先使用 GPU，必要时使用 CPU）。</string>
+    <string name="image_inpainting_download_model">下载消除模型</string>
+    <string name="image_inpainting_download_model_desc">下载“快速”（MI-GAN）或“高清”（LaMa）即可消除照片中的物体。全部处理都在你的设备上完成。</string>
+    <string name="image_inpainting_pick_photo">点按选择照片</string>
+    <string name="image_inpainting_change_photo">选择其他照片</string>
+    <string name="image_inpainting_paint_hint">涂抹想要去除的部分。双指捏合可缩放。</string>
+    <string name="image_inpainting_brush_size">画笔大小</string>
+    <string name="image_inpainting_undo">撤销</string>
+    <string name="image_inpainting_clear">清除</string>
+    <string name="image_inpainting_erase">消除</string>
+    <string name="image_inpainting_erasing">正在消除 %1$d/%2$d…</string>
+    <string name="image_inpainting_cpu_note">正在使用 CPU 运行，可能需要一些时间。</string>
+    <string name="image_inpainting_compare">按住对比</string>
+    <string name="image_inpainting_before">原图</string>
+    <string name="image_inpainting_save">保存</string>
+    <string name="image_inpainting_share">分享</string>
+    <string name="image_inpainting_saved">已保存到相册</string>
+    <string name="image_inpainting_save_failed">无法保存图片</string>
+    <string name="image_inpainting_share_failed">无法分享图片</string>
+    <string name="image_inpainting_failed">消除失败：%1$s</string>
+    <string name="image_inpainting_open_failed">无法打开这张照片</string>
+    <string name="music_live_generation">即時生成</string>
+    <string name="music_unlimited_duration">不限時間</string>
+    <string name="music_locked_screen_supported">支援在螢幕鎖定時生成及播放音樂。</string>
+    <string name="music_stop_generation">停止生成</string>
+    <string name="music_live_pause">暫停</string>
+    <string name="music_live_resume">繼續</string>
 </resources>

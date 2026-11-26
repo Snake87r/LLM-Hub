@@ -386,6 +386,14 @@
     <string name="enable_vision">Включить Зрение (Поддержка Изображений)</string>
     <string name="enable_audio">Включить Аудио (Голосовой Ввод)</string>
     <string name="enable_thinking">Включить Размышления</string>
+    <string name="thinking_level">Уровень размышлений</string>
+    <string name="thinking_level_off">Выкл.</string>
+    <string name="thinking_level_none">Нет</string>
+    <string name="thinking_level_minimal">Минимальный</string>
+    <string name="thinking_level_low">Низкий</string>
+    <string name="thinking_level_medium">Средний</string>
+    <string name="thinking_level_high">Высокий</string>
+    <string name="thinking_level_max">Максимальный</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 Для стабильной работы на устройствах 7-8ГБ, рассмотрите отключение аудио для экономии памяти GPU. Зрение обычно более стабильно.</string>
     
     <!-- General performance tip for all devices -->
@@ -776,6 +784,8 @@
 
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">Потоковая загрузка с накопителя</string>
+    <string name="flash_streaming_hint">Помогает загружать MoE-модели больше объёма ОЗУ.</string>
 
     <!-- Premium / IAP -->
     <string name="premium_title">LLM Hub Premium (Навсегда)</string>
@@ -970,11 +980,11 @@
     <string name="hf_token_title">Токен Hugging Face</string>
     <string name="hf_token_subtitle">Личный токен доступа для загрузки моделей</string>
     <string name="hf_token_dialog_title">Токен доступа Hugging Face</string>
-    <string name="hf_token_explanation">Если стандартный токен не работает, исчерпал лимит запросов или для загрузки лицензированных моделей введите свой личный токен чтения с huggingface.co/settings/tokens.</string>
+    <string name="hf_token_explanation">Необязательно. Введите личный токен чтения с huggingface.co/settings/tokens, если загрузки упираются в лимит запросов или модель требует принять лицензию.</string>
     <string name="hf_token_placeholder">Введите личный токен (hf_...)</string>
-    <string name="hf_token_using_default">Используется стандартный токен</string>
+    <string name="hf_token_using_default">Токен не задан</string>
     <string name="hf_token_custom_active">Пользовательский токен активен</string>
-    <string name="hf_token_clear">Сбросить на стандартный</string>
+    <string name="hf_token_clear">Удалить токен</string>
     <string name="gguf_vulkan_setting">GPU-движок GGUF</string>
     <string name="crash_recovery_title">Приложение неожиданно закрылось</string>
     <string name="crash_recovery_message">Попробуйте загрузить модель меньшего размера или использовать ЦП.</string>
@@ -1159,4 +1169,50 @@
     <string name="litert_tts_model_unavailable">Эта модель речи недоступна. Завершите её загрузку или выберите другой движок TTS в настройках.</string>
     <string name="litert_tts_speech_failed">Не удалось синтезировать речь. Выберите другой голос или движок TTS в настройках.</string>
     <string name="model_system_managed">Управляется системой</string>
+    <string name="rag_threshold_title">Порог совпадения</string>
+    <string name="rag_threshold_subtitle">Насколько память и документы должны совпадать с вашим сообщением, чтобы использоваться. Ниже находит больше, выше строже.</string>
+    <string name="rag_threshold_reset">Сбросить по умолчанию</string>
+    <string name="rag_threshold_similarity_alone">Сходство, достаточное само по себе</string>
+    <string name="rag_threshold_similarity_with_overlap">Сходство при совпадении слов</string>
+    <string name="rag_threshold_overlap">Нужное совпадение слов</string>
+    <string name="rag_threshold_high_similarity">Высокое сходство</string>
+    <string name="rag_threshold_high_overlap">Нужное совпадение слов при высоком сходстве</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">Изменить</string>
+    <string name="prompt_template">Шаблон промпта</string>
+    <string name="edit_prompt_template">Редактировать шаблон промпта</string>
+    <string name="prompt_template_none">Нет (по умолчанию)</string>
+    <string name="prompt_template_hint">Используйте {{SYSTEM}}, {{USER}}, {{ASSISTANT}} как заполнители</string>
+    <string name="feature_image_inpainting">Ластик объектов</string>
+    <string name="feature_image_inpainting_desc">Удаляйте лишние объекты с фотографий</string>
+    <string name="premium_feature_inpainting">Ластик объектов — удаляйте лишние объекты с фото прямо на устройстве</string>
+    <string name="image_inpainting_models_title">Модели ластика объектов</string>
+    <string name="image_inpainting_models_description">ИИ-модели, которые убирают объекты с фото и достраивают фон. «Быстро» подходит для мелких объектов, а HD справляется и с крупными (GPU, при необходимости CPU).</string>
+    <string name="image_inpainting_download_model">Скачайте модель ластика</string>
+    <string name="image_inpainting_download_model_desc">Скачайте «Быстро» (MI-GAN) или HD (LaMa), чтобы стирать объекты с фото. Всё работает на вашем устройстве.</string>
+    <string name="image_inpainting_pick_photo">Нажмите, чтобы выбрать фото</string>
+    <string name="image_inpainting_change_photo">Выбрать другое фото</string>
+    <string name="image_inpainting_paint_hint">Закрасьте то, что хотите убрать. Масштабируйте двумя пальцами.</string>
+    <string name="image_inpainting_brush_size">Размер кисти</string>
+    <string name="image_inpainting_undo">Отменить</string>
+    <string name="image_inpainting_clear">Очистить</string>
+    <string name="image_inpainting_erase">Стереть</string>
+    <string name="image_inpainting_erasing">Стираем %1$d из %2$d…</string>
+    <string name="image_inpainting_cpu_note">Работает на CPU. Это может занять время.</string>
+    <string name="image_inpainting_compare">Удерживайте для сравнения</string>
+    <string name="image_inpainting_before">До</string>
+    <string name="image_inpainting_save">Сохранить</string>
+    <string name="image_inpainting_share">Поделиться</string>
+    <string name="image_inpainting_saved">Сохранено в галерею</string>
+    <string name="image_inpainting_save_failed">Не удалось сохранить изображение</string>
+    <string name="image_inpainting_share_failed">Не удалось поделиться изображением</string>
+    <string name="image_inpainting_failed">Не удалось стереть: %1$s</string>
+    <string name="image_inpainting_open_failed">Не удалось открыть это фото</string>
+    <string name="music_live_generation">Генерация в реальном времени</string>
+    <string name="music_unlimited_duration">Без ограничения времени</string>
+    <string name="music_locked_screen_supported">Поддерживает создание и воспроизведение музыки при заблокированном экране.</string>
+    <string name="music_stop_generation">Остановить генерацию</string>
+    <string name="music_live_pause">Пауза</string>
+    <string name="music_live_resume">Продолжить</string>
 </resources>

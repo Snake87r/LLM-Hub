@@ -667,6 +667,8 @@
 "creator_save_and_chat" = "Speichern & Chatten";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "Flash-Streaming";
+"flash_streaming_hint" = "Hilft, MoE-Modelle zu laden, die größer als der Arbeitsspeicher sind.";
 "premium_title" = "LLM Hub Premium Lifetime";
 "premium_subtitle" = "Vollständige Erfahrung freischalten";
 "premium_feature_vibe_coder" = "VibeCoder – KI-Code-Generator";
@@ -873,11 +875,11 @@
 "hf_token_title" = "Hugging Face-Token";
 "hf_token_subtitle" = "Persönliches Zugriffs-Token für Modell-Downloads";
 "hf_token_dialog_title" = "Hugging Face-Zugriffstoken";
-"hf_token_explanation" = "Falls das Standard-Token fehlschlägt, Ratenbegrenzungen erreicht oder Sie geschützte Modelle mit akzeptierter Lizenz herunterladen möchten, geben Sie Ihr persönliches Lese-Token von huggingface.co/settings/tokens ein.";
+"hf_token_explanation" = "Optional. Gib dein persönliches Lese-Token von huggingface.co/settings/tokens ein, wenn Downloads an ein Ratenlimit stoßen oder ein Modell eine akzeptierte Lizenz verlangt.";
 "hf_token_placeholder" = "Persönliches Token eingeben (hf_...)";
-"hf_token_using_default" = "Standard-Token aktiv";
+"hf_token_using_default" = "Kein Token festgelegt";
 "hf_token_custom_active" = "Benutzerdefiniertes Token aktiv";
-"hf_token_clear" = "Auf Standard zurücksetzen";
+"hf_token_clear" = "Token entfernen";
 
 /* Edit Prompt Template */
 "edit" = "Bearbeiten";
@@ -969,3 +971,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors oder Draw Things .ckpt. Encoder/VAE: kompatible Draw Things .ckpt-Dateien. Embeddings: SafeTensors. Zuerst das passende Modell auswählen.";
 "image_extras_android_help" = "LoRA, CLIP-Skip und eigene Encoder erfordern einen importierten GGUF/SafeTensors-Checkpoint. QNN/MNN-Gewichte sind fest. LoRA/Embeddings: SafeTensors.";
 "image_extras_import_location" = "Checkpoints, LoRAs, Encoder und Prompt-Listen unter %1$@ → %2$@ importieren.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Übereinstimmungsschwelle";
+"rag_threshold_subtitle" = "Wie genau Speicher und Dokumente zu Ihrer Nachricht passen müssen, um verwendet zu werden. Niedriger findet mehr, höher ist strenger.";
+"rag_threshold_reset" = "Auf Standardwerte zurücksetzen";
+"rag_threshold_similarity_alone" = "Ähnlichkeit, die allein ausreicht";
+"rag_threshold_similarity_with_overlap" = "Ähnlichkeit bei zusätzlicher Wortübereinstimmung";
+"rag_threshold_overlap" = "Benötigte Wortübereinstimmung";
+"thinking_level" = "Denkstufe";
+"thinking_level_off" = "Aus";
+"thinking_level_none" = "Keine";
+"thinking_level_minimal" = "Minimal";
+"thinking_level_low" = "Niedrig";
+"thinking_level_medium" = "Mittel";
+"thinking_level_high" = "Hoch";
+"thinking_level_max" = "Maximal";
+
+// Text to Speech
+"feature_text_to_speech" = "Text-in-Sprache";
+"feature_text_to_speech_desc" = "Lass dir beliebigen Text mit den Stimmen deines Geräts vorlesen";
+"tts_input_hint" = "Text hier eingeben oder einfügen...";
+"tts_speak_button" = "Vorlesen";
+"tts_stop_button" = "Stoppen";
+"tts_paste_button" = "Text einfügen";
+"tts_clear_button" = "Löschen";
+"tts_word_count" = "%d Wörter";

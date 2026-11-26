@@ -427,6 +427,14 @@
     <string name="enable_vision">Enable Vision (Image Support)</string>
     <string name="enable_audio">Enable Audio (Voice Input)</string>
     <string name="enable_thinking">Enable Thinking</string>
+    <string name="thinking_level">Thinking level</string>
+    <string name="thinking_level_off">Off</string>
+    <string name="thinking_level_none">None</string>
+    <string name="thinking_level_minimal">Minimal</string>
+    <string name="thinking_level_low">Low</string>
+    <string name="thinking_level_medium">Medium</string>
+    <string name="thinking_level_high">High</string>
+    <string name="thinking_level_max">Max</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 For stable performance on 7-8GB devices, consider disabling audio to save GPU memory. Vision is generally more stable.</string>
     
     <!-- General performance tip for all devices -->
@@ -775,6 +783,8 @@
     <string name="backend_npu">NPU (Hexagon)</string>
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">Flash streaming</string>
+    <string name="flash_streaming_hint">Helps load MoE models larger than RAM.</string>
     <string name="thinking_toggle_label">Enable Thinking</string>
     <string name="gpu_not_supported">GPU not supported by this model</string>
     <string name="load_model">Load Model</string>
@@ -1013,11 +1023,11 @@
     <string name="hf_token_title">Hugging Face Token</string>
     <string name="hf_token_subtitle">Personal access token for model downloads</string>
     <string name="hf_token_dialog_title">Hugging Face Access Token</string>
-    <string name="hf_token_explanation">If the app\'s default token fails, hits rate limits, or when downloading gated models that require an accepted license, enter your personal read token from huggingface.co/settings/tokens.</string>
+    <string name="hf_token_explanation">Optional. Enter your personal read token from huggingface.co/settings/tokens if downloads hit rate limits or a model needs an accepted license.</string>
     <string name="hf_token_placeholder">Enter personal token (hf_...)</string>
-    <string name="hf_token_using_default">Using default token</string>
+    <string name="hf_token_using_default">No token set</string>
     <string name="hf_token_custom_active">Custom token active</string>
-    <string name="hf_token_clear">Reset to default</string>
+    <string name="hf_token_clear">Remove token</string>
     <string name="gguf_vulkan_setting">GGUF GPU backend</string>
     <string name="crash_recovery_title">App closed unexpectedly</string>
     <string name="crash_recovery_message">Try loading a smaller model or using CPU.</string>
@@ -1207,4 +1217,51 @@
     <string name="litert_tts_model_unavailable">This speech model is unavailable. Finish its download or choose another TTS engine in Settings.</string>
     <string name="litert_tts_speech_failed">Could not generate speech. Choose another voice or TTS engine in Settings.</string>
     <string name="model_system_managed">Managed by the system</string>
+    <string name="rag_threshold_title">Matching threshold</string>
+    <string name="rag_threshold_subtitle">How closely memory and documents must match your message to be used. Lower finds more, higher is stricter.</string>
+    <string name="rag_threshold_reset">Reset to defaults</string>
+    <string name="rag_threshold_similarity_alone">Similarity to match on its own</string>
+    <string name="rag_threshold_similarity_with_overlap">Similarity when words also overlap</string>
+    <string name="rag_threshold_overlap">Word overlap needed</string>
+    <string name="rag_threshold_high_similarity">High similarity</string>
+    <string name="rag_threshold_high_overlap">Word overlap needed at high similarity</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">Edit</string>
+    <string name="prompt_template">Prompt Template</string>
+    <string name="edit_prompt_template">Edit Prompt Template</string>
+    <string name="prompt_template_none">None (Default)</string>
+    <string name="prompt_template_hint">Use {{SYSTEM}}, {{USER}}, {{ASSISTANT}} as placeholders</string>
+    <string name="prompt_template_placeholder" translatable="false">&lt;|im_start|&gt;user\n{{USER}}&lt;|im_end|&gt;\n&lt;|im_start|&gt;assistant\n{{ASSISTANT}}&lt;|im_end|&gt;\n</string>
+    <string name="feature_image_inpainting">Object Eraser</string>
+    <string name="feature_image_inpainting_desc">Remove unwanted objects from your photos</string>
+    <string name="premium_feature_inpainting">Object Eraser – remove unwanted objects from your photos on-device</string>
+    <string name="image_inpainting_models_title">Object Eraser Models</string>
+    <string name="image_inpainting_models_description">AI models that remove objects from photos and fill in the background. Quick suits small objects, HD handles bigger ones (GPU with CPU fallback).</string>
+    <string name="image_inpainting_download_model">Download an Eraser Model</string>
+    <string name="image_inpainting_download_model_desc">Get Quick (MI-GAN) or HD (LaMa) to erase objects from your photos. Everything runs on your device.</string>
+    <string name="image_inpainting_pick_photo">Tap to choose a photo</string>
+    <string name="image_inpainting_change_photo">Choose another photo</string>
+    <string name="image_inpainting_paint_hint">Paint over what you want to remove. Pinch with two fingers to zoom.</string>
+    <string name="image_inpainting_brush_size">Brush size</string>
+    <string name="image_inpainting_undo">Undo</string>
+    <string name="image_inpainting_clear">Clear</string>
+    <string name="image_inpainting_erase">Erase</string>
+    <string name="image_inpainting_erasing">Erasing %1$d of %2$d…</string>
+    <string name="image_inpainting_cpu_note">Running on the CPU. This can take a while.</string>
+    <string name="image_inpainting_compare">Hold to compare</string>
+    <string name="image_inpainting_before">Before</string>
+    <string name="image_inpainting_save">Save</string>
+    <string name="image_inpainting_share">Share</string>
+    <string name="image_inpainting_saved">Saved to gallery</string>
+    <string name="image_inpainting_save_failed">Could not save the image</string>
+    <string name="image_inpainting_share_failed">Could not share the image</string>
+    <string name="image_inpainting_failed">Erase failed: %1$s</string>
+    <string name="image_inpainting_open_failed">Could not open this photo</string>
+    <string name="music_live_generation">Live generation</string>
+    <string name="music_unlimited_duration">Unlimited duration</string>
+    <string name="music_locked_screen_supported">Supports generating and playing music with the screen locked.</string>
+    <string name="music_stop_generation">Stop generation</string>
+    <string name="music_live_pause">Pause</string>
+    <string name="music_live_resume">Resume</string>
 </resources>

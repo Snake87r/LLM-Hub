@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "Simpan & Chat";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "Streaming dari penyimpanan";
+"flash_streaming_hint" = "Membantu memuat model MoE yang lebih besar dari RAM.";
 "premium_title" = "LLM Hub Premium Seumur Hidup";
 "premium_subtitle" = "Buka pengalaman penuh";
 "premium_feature_vibe_coder" = "VibeCoder – Generator kode AI";
@@ -901,11 +903,11 @@
 "hf_token_title" = "Token Hugging Face";
 "hf_token_subtitle" = "Token akses pribadi untuk mengunduh model";
 "hf_token_dialog_title" = "Token Akses Hugging Face";
-"hf_token_explanation" = "Jika token default gagal, mencapai batas penggunaan, atau saat mengunduh model berlisensi yang disetujui, masukkan token baca pribadi Anda dari huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Opsional. Masukkan token baca pribadi Anda dari huggingface.co/settings/tokens jika unduhan terkena batas laju atau model mewajibkan persetujuan lisensi.";
 "hf_token_placeholder" = "Masukkan token pribadi (hf_...)";
-"hf_token_using_default" = "Menggunakan token default";
+"hf_token_using_default" = "Belum ada token";
 "hf_token_custom_active" = "Token khusus aktif";
-"hf_token_clear" = "Atur ulang ke default";
+"hf_token_clear" = "Hapus token";
 
 /* Edit Prompt Template */
 "edit" = "Edit";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors atau .ckpt Draw Things. Encoder/VAE: .ckpt Draw Things yang kompatibel. Embedding: SafeTensors. Pilih model yang sesuai terlebih dahulu.";
 "image_extras_android_help" = "LoRA, CLIP skip, dan encoder kustom memerlukan checkpoint GGUF/SafeTensors yang diimpor. Bobot QNN/MNN bersifat tetap. LoRA/embedding: SafeTensors.";
 "image_extras_import_location" = "Impor checkpoint, LoRA, encoder, dan daftar prompt di %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Ambang kecocokan";
+"rag_threshold_subtitle" = "Seberapa dekat memori dan dokumen harus cocok dengan pesan Anda agar digunakan. Lebih rendah menemukan lebih banyak, lebih tinggi lebih ketat.";
+"rag_threshold_reset" = "Kembalikan ke default";
+"rag_threshold_similarity_alone" = "Kemiripan yang cukup dengan sendirinya";
+"rag_threshold_similarity_with_overlap" = "Kemiripan saat kata juga cocok";
+"rag_threshold_overlap" = "Kecocokan kata yang diperlukan";
+"thinking_level" = "Tingkat berpikir";
+"thinking_level_off" = "Mati";
+"thinking_level_none" = "Tidak ada";
+"thinking_level_minimal" = "Minimal";
+"thinking_level_low" = "Rendah";
+"thinking_level_medium" = "Sedang";
+"thinking_level_high" = "Tinggi";
+"thinking_level_max" = "Maksimal";
+
+// Text to Speech
+"feature_text_to_speech" = "Teks ke Suara";
+"feature_text_to_speech_desc" = "Bacakan teks apa pun dengan suara perangkat Anda";
+"tts_input_hint" = "Masukkan atau tempel teks di sini...";
+"tts_speak_button" = "Baca Nyaring";
+"tts_stop_button" = "Hentikan Membaca";
+"tts_paste_button" = "Tempel Teks";
+"tts_clear_button" = "Hapus";
+"tts_word_count" = "%d kata";

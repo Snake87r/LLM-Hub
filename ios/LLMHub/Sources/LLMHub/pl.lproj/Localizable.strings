@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "Zapisz i Czatuj";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "Strumieniowanie z pamięci masowej";
+"flash_streaming_hint" = "Pomaga wczytać modele MoE większe niż pamięć RAM.";
 "premium_title" = "LLM Hub Premium na całe życie";
 "premium_subtitle" = "Odblokuj pełne doświadczenie";
 "premium_feature_vibe_coder" = "VibeCoder – Generator kodu AI";
@@ -901,11 +903,11 @@
 "hf_token_title" = "Token Hugging Face";
 "hf_token_subtitle" = "Osobisty token dostępu do pobierania modeli";
 "hf_token_dialog_title" = "Token dostępu Hugging Face";
-"hf_token_explanation" = "Jeśli domyślny token zawiedzie, osiągnie limity lub do pobierania modeli wymagających zaakceptowanej licencji, wprowadź osobisty token odczytu z huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Opcjonalnie. Wpisz osobisty token odczytu z huggingface.co/settings/tokens, jeśli pobieranie trafia na limit zapytań lub model wymaga zaakceptowania licencji.";
 "hf_token_placeholder" = "Wpisz osobisty token (hf_...)";
-"hf_token_using_default" = "Używany token domyślny";
+"hf_token_using_default" = "Brak tokenu";
 "hf_token_custom_active" = "Aktywny token własny";
-"hf_token_clear" = "Przywróć domyślny";
+"hf_token_clear" = "Usuń token";
 
 /* Edit Prompt Template */
 "edit" = "Edytuj";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors lub .ckpt Draw Things. Enkodery/VAE: zgodne pliki .ckpt Draw Things. Embeddingi: SafeTensors. Najpierw wybierz pasujący model.";
 "image_extras_android_help" = "LoRA, pomijanie warstw CLIP i własne enkodery wymagają zaimportowanego checkpointu GGUF/SafeTensors. Wagi QNN/MNN są stałe. LoRA/embeddingi: SafeTensors.";
 "image_extras_import_location" = "Importuj checkpointy, LoRA, enkodery i listy promptów w %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Próg dopasowania";
+"rag_threshold_subtitle" = "Jak bardzo pamięć i dokumenty muszą pasować do Twojej wiadomości, aby zostały użyte. Niższy znajduje więcej, wyższy jest bardziej rygorystyczny.";
+"rag_threshold_reset" = "Przywróć domyślne";
+"rag_threshold_similarity_alone" = "Podobieństwo wystarczające samo w sobie";
+"rag_threshold_similarity_with_overlap" = "Podobieństwo, gdy pokrywają się też słowa";
+"rag_threshold_overlap" = "Wymagane pokrycie słów";
+"thinking_level" = "Poziom myślenia";
+"thinking_level_off" = "Wyłączone";
+"thinking_level_none" = "Brak";
+"thinking_level_minimal" = "Minimalny";
+"thinking_level_low" = "Niski";
+"thinking_level_medium" = "Średni";
+"thinking_level_high" = "Wysoki";
+"thinking_level_max" = "Maksymalny";
+
+// Text to Speech
+"feature_text_to_speech" = "Synteza mowy";
+"feature_text_to_speech_desc" = "Odsłuchaj dowolny tekst czytany głosami Twojego urządzenia";
+"tts_input_hint" = "Wprowadź lub wklej tekst tutaj...";
+"tts_speak_button" = "Czytaj na głos";
+"tts_stop_button" = "Zatrzymaj czytanie";
+"tts_paste_button" = "Wklej tekst";
+"tts_clear_button" = "Wyczyść";
+"tts_word_count" = "Słowa: %d";

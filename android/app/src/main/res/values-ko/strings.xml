@@ -406,6 +406,14 @@
     <string name="enable_vision">비전 활성화 (이미지 지원)</string>
     <string name="enable_audio">오디오 활성화 (음성 입력)</string>
     <string name="enable_thinking">사고 활성화</string>
+    <string name="thinking_level">사고 수준</string>
+    <string name="thinking_level_off">끔</string>
+    <string name="thinking_level_none">없음</string>
+    <string name="thinking_level_minimal">최소</string>
+    <string name="thinking_level_low">낮음</string>
+    <string name="thinking_level_medium">보통</string>
+    <string name="thinking_level_high">높음</string>
+    <string name="thinking_level_max">최대</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 7-8GB 기기에서 안정적인 성능을 위해 GPU 메모리를 절약하기 위해 오디오를 비활성화하는 것을 고려하세요. 비전은 일반적으로 더 안정적입니다.</string>
     
     <!-- General performance tip for all devices -->
@@ -804,6 +812,8 @@
 
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">저장소 스트리밍</string>
+    <string name="flash_streaming_hint">RAM보다 큰 MoE 모델을 불러올 수 있게 합니다.</string>
 
     <!-- Premium / IAP -->
     <string name="premium_title">LLM Hub 프리미엄 평생</string>
@@ -998,11 +1008,11 @@
     <string name="hf_token_title">Hugging Face 토큰</string>
     <string name="hf_token_subtitle">모델 다운로드를 위한 개인 액세스 토큰</string>
     <string name="hf_token_dialog_title">Hugging Face 액세스 토큰</string>
-    <string name="hf_token_explanation">기본 토큰이 실패하거나 요청 한도에 도달한 경우, 또는 라이선스 승인이 필요한 모델을 다운로드하려면 huggingface.co/settings/tokens에서 발급받은 개인 읽기 토큰을 입력하세요.</string>
+    <string name="hf_token_explanation">선택 사항입니다. 다운로드가 속도 제한에 걸리거나 라이선스 동의가 필요한 모델이라면 huggingface.co/settings/tokens에서 받은 개인 읽기 토큰을 입력하세요.</string>
     <string name="hf_token_placeholder">개인 토큰 입력 (hf_...)</string>
-    <string name="hf_token_using_default">기본 토큰 사용 중</string>
+    <string name="hf_token_using_default">설정된 토큰 없음</string>
     <string name="hf_token_custom_active">사용자 지정 토큰 활성</string>
-    <string name="hf_token_clear">기본값으로 재설정</string>
+    <string name="hf_token_clear">토큰 삭제</string>
     <string name="gguf_vulkan_setting">GGUF GPU 백엔드</string>
     <string name="crash_recovery_title">앱이 예기치 않게 종료되었습니다</string>
     <string name="crash_recovery_message">더 작은 모델을 로드하거나 CPU를 사용해 보세요.</string>
@@ -1187,4 +1197,50 @@
     <string name="litert_tts_model_unavailable">이 음성 모델을 사용할 수 없습니다. 다운로드를 완료하거나 설정에서 다른 TTS 엔진을 선택하세요.</string>
     <string name="litert_tts_speech_failed">음성을 생성하지 못했습니다. 설정에서 다른 음성이나 TTS 엔진을 선택하세요.</string>
     <string name="model_system_managed">시스템에서 관리</string>
+    <string name="rag_threshold_title">일치 임계값</string>
+    <string name="rag_threshold_subtitle">메모리와 문서가 사용되려면 메시지와 얼마나 일치해야 하는지 정합니다. 낮을수록 더 많이 찾고, 높을수록 더 엄격합니다.</string>
+    <string name="rag_threshold_reset">기본값으로 재설정</string>
+    <string name="rag_threshold_similarity_alone">단독으로 일치하는 유사도</string>
+    <string name="rag_threshold_similarity_with_overlap">단어도 겹칠 때의 유사도</string>
+    <string name="rag_threshold_overlap">필요한 단어 겹침</string>
+    <string name="rag_threshold_high_similarity">높은 유사도</string>
+    <string name="rag_threshold_high_overlap">높은 유사도에서 필요한 단어 겹침</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">편집</string>
+    <string name="prompt_template">프롬프트 템플릿</string>
+    <string name="edit_prompt_template">프롬프트 템플릿 편집</string>
+    <string name="prompt_template_none">없음(기본값)</string>
+    <string name="prompt_template_hint">{{SYSTEM}}, {{USER}}, {{ASSISTANT}}를 플레이스홀더로 사용</string>
+    <string name="feature_image_inpainting">개체 지우개</string>
+    <string name="feature_image_inpainting_desc">사진 속 원치 않는 물체를 지워 보세요</string>
+    <string name="premium_feature_inpainting">개체 지우개 – 사진 속 원치 않는 물체를 기기에서 바로 지우기</string>
+    <string name="image_inpainting_models_title">개체 지우개 모델</string>
+    <string name="image_inpainting_models_description">사진에서 물체를 지우고 배경을 자연스럽게 채우는 AI 모델입니다. 작은 물체는 빠름, 큰 물체는 HD가 적합합니다(GPU 사용, 불가 시 CPU).</string>
+    <string name="image_inpainting_download_model">지우개 모델 다운로드</string>
+    <string name="image_inpainting_download_model_desc">빠름(MI-GAN) 또는 HD(LaMa)를 다운로드하면 사진 속 물체를 지울 수 있습니다. 모든 처리는 기기에서 이루어집니다.</string>
+    <string name="image_inpainting_pick_photo">탭하여 사진 선택</string>
+    <string name="image_inpainting_change_photo">다른 사진 선택</string>
+    <string name="image_inpainting_paint_hint">지우고 싶은 부분을 칠하세요. 두 손가락으로 확대할 수 있습니다.</string>
+    <string name="image_inpainting_brush_size">브러시 크기</string>
+    <string name="image_inpainting_undo">실행 취소</string>
+    <string name="image_inpainting_clear">모두 지우기</string>
+    <string name="image_inpainting_erase">지우기</string>
+    <string name="image_inpainting_erasing">지우는 중 %1$d/%2$d…</string>
+    <string name="image_inpainting_cpu_note">CPU에서 실행 중입니다. 시간이 조금 걸릴 수 있습니다.</string>
+    <string name="image_inpainting_compare">길게 눌러 비교</string>
+    <string name="image_inpainting_before">이전</string>
+    <string name="image_inpainting_save">저장</string>
+    <string name="image_inpainting_share">공유</string>
+    <string name="image_inpainting_saved">갤러리에 저장됨</string>
+    <string name="image_inpainting_save_failed">이미지를 저장하지 못했습니다</string>
+    <string name="image_inpainting_share_failed">이미지를 공유하지 못했습니다</string>
+    <string name="image_inpainting_failed">지우기 실패: %1$s</string>
+    <string name="image_inpainting_open_failed">이 사진을 열 수 없습니다</string>
+    <string name="music_live_generation">실시간 생성</string>
+    <string name="music_unlimited_duration">시간 제한 없음</string>
+    <string name="music_locked_screen_supported">화면이 잠긴 상태에서도 음악을 생성하고 재생할 수 있습니다.</string>
+    <string name="music_stop_generation">생성 중지</string>
+    <string name="music_live_pause">일시정지</string>
+    <string name="music_live_resume">재개</string>
 </resources>

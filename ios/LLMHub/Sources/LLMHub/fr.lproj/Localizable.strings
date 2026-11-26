@@ -682,6 +682,8 @@
 "creator_save_and_chat" = "Sauvegarder et Chatter";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "Streaming depuis le stockage";
+"flash_streaming_hint" = "Aide à charger des modèles MoE plus grands que la RAM.";
 "premium_title" = "LLM Hub Premium Lifetime";
 "premium_subtitle" = "Déverrouillez l’expérience complète";
 "premium_feature_vibe_coder" = "VibeCoder – Générateur de code IA";
@@ -888,11 +890,11 @@
 "hf_token_title" = "Jeton Hugging Face";
 "hf_token_subtitle" = "Jeton d'accès personnel pour le téléchargement de modèles";
 "hf_token_dialog_title" = "Jeton d'accès Hugging Face";
-"hf_token_explanation" = "Si le jeton par défaut échoue, atteint des limites de débit ou pour télécharger des modèles sous licence acceptée, saisissez votre jeton de lecture personnel depuis huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Facultatif. Saisissez votre jeton de lecture personnel depuis huggingface.co/settings/tokens si les téléchargements atteignent une limite de débit ou si un modèle exige l'acceptation d'une licence.";
 "hf_token_placeholder" = "Saisir un jeton personnel (hf_...)";
-"hf_token_using_default" = "Jeton par défaut utilisé";
+"hf_token_using_default" = "Aucun jeton défini";
 "hf_token_custom_active" = "Jeton personnalisé actif";
-"hf_token_clear" = "Rétablir par défaut";
+"hf_token_clear" = "Supprimer le jeton";
 
 /* Edit Prompt Template */
 "edit" = "Modifier";
@@ -984,3 +986,29 @@
 "image_extras_ios_help" = "LoRA : SafeTensors ou .ckpt Draw Things. Encodeurs/VAE : .ckpt Draw Things compatibles. Embeddings : SafeTensors. Sélectionnez d’abord le modèle correspondant.";
 "image_extras_android_help" = "Les LoRA, le saut de couches CLIP et les encodeurs personnalisés nécessitent un checkpoint GGUF/SafeTensors importé. Les poids QNN/MNN sont fixes. LoRA/embeddings : SafeTensors.";
 "image_extras_import_location" = "Importez les checkpoints, LoRA, encodeurs et listes de prompts dans %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Seuil de correspondance";
+"rag_threshold_subtitle" = "À quel point la mémoire et les documents doivent correspondre à votre message pour être utilisés. Plus bas trouve davantage, plus haut est plus strict.";
+"rag_threshold_reset" = "Rétablir les valeurs par défaut";
+"rag_threshold_similarity_alone" = "Similarité suffisante à elle seule";
+"rag_threshold_similarity_with_overlap" = "Similarité quand des mots correspondent aussi";
+"rag_threshold_overlap" = "Mots en commun requis";
+"thinking_level" = "Niveau de réflexion";
+"thinking_level_off" = "Désactivé";
+"thinking_level_none" = "Aucun";
+"thinking_level_minimal" = "Minimal";
+"thinking_level_low" = "Faible";
+"thinking_level_medium" = "Moyen";
+"thinking_level_high" = "Élevé";
+"thinking_level_max" = "Maximal";
+
+// Text to Speech
+"feature_text_to_speech" = "Synthèse vocale";
+"feature_text_to_speech_desc" = "Faites lire n'importe quel texte à voix haute avec les voix de votre appareil";
+"tts_input_hint" = "Saisissez ou collez du texte ici...";
+"tts_speak_button" = "Lire à haute voix";
+"tts_stop_button" = "Arrêter la lecture";
+"tts_paste_button" = "Coller le texte";
+"tts_clear_button" = "Effacer";
+"tts_word_count" = "%d mots";

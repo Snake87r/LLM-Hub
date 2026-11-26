@@ -195,8 +195,17 @@ public struct AIModel: Identifiable, Codable, Sendable {
             return ["_downloaded"]
         }
         return allDownloadURLs.compactMap { downloadURL in
-            URLComponents(url: downloadURL, resolvingAgainstBaseURL: false)?.path.split(separator: "/").last.map(String.init)
+            URLComponents(url: downloadURL, resolvingAgainstBaseURL: false)?.path.split(separator: "/").last
+                .map { AIModel.localFileName(forRemoteName: String($0)) }
         }
+    }
+
+    /**
+     * Some repos store GGUFs as `.gguf_file` so tools do not mix two layouts of one model (unsloth's
+     * `Mainline_Support/` files); they are plain GGUFs and are saved as `.gguf`.
+     */
+    public static func localFileName(forRemoteName name: String) -> String {
+        name.hasSuffix(".gguf_file") ? String(name.dropLast("_file".count)) : name
     }
 
     public var inferenceFramework: InferenceFramework {
@@ -1376,21 +1385,6 @@ public static let models: [AIModel] = [
         supportsAudio: false,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 8, recommendedRamGB: 10),
-        contextWindowSize: 131072,
-        modelFormat: .gguf,
-        additionalFiles: []
-    ),
-    AIModel(
-        name: "Granite 4.0 H-Tiny (f16)",
-        description: "IBM Granite 4.0 H-Tiny with f16 (full precision). Maximum quality, largest size. 128k context. (13.9GB)",
-        url: "https://huggingface.co/ibm-granite/granite-4.0-h-tiny-GGUF/resolve/main/granite-4.0-h-tiny-f16.gguf?download=true",
-        category: .text,
-        sizeBytes: 13900000000,
-        source: "IBM Granite",
-        supportsVision: false,
-        supportsAudio: false,
-        supportsGpu: true,
-        requirements: ModelRequirements(minRamGB: 14, recommendedRamGB: 16),
         contextWindowSize: 131072,
         modelFormat: .gguf,
         additionalFiles: []
@@ -2719,61 +2713,13 @@ public static let models: [AIModel] = [
         modelFormat: .gguf,
         additionalFiles: []
     ),
-    // MARK: - LFM2.5-24B-A2B Models (Unsloth GGUF - MoE reasoning, 24B total / 2B active params)
+    // MARK: - LFM2.5-24B-A2B Models (LiquidAI GGUF - MoE reasoning, 24B total / 2B active params), pinned to the official repo
     AIModel(
-        name: "LFM2.5-24B-A2B (UD-IQ2_XXS)",
-        description: "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-IQ2_XXS quantization. Smallest variant. Always thinks before answering. 131k context. (7.47GB)",
-        url: "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-IQ2_XXS.gguf?download=true",
+        name: "LFM2.5-24B-A2B (Q2_K_L)",
+        description: "Liquid's 24B parameter MoE reasoning model (2B active). Q2_K_L quantization-aware distilled (QAD) build: most expert weights Q2_K, some layers Q4_K. Smallest variant. Always thinks before answering. 131k context. (9.54GB)",
+        url: "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF/resolve/d790f111166905bfb36a81e12a403701ac23a1ca/LFM2.5-24B-A2B-QAD-Q2_K_L.gguf?download=true",
         category: .text,
-        sizeBytes: 7468302592,
-        source: "LiquidAI",
-        supportsVision: false,
-        supportsAudio: false,
-        supportsThinking: false,
-        supportsGpu: true,
-        requirements: ModelRequirements(minRamGB: 10, recommendedRamGB: 12),
-        contextWindowSize: 131072,
-        modelFormat: .gguf,
-        additionalFiles: []
-    ),
-    AIModel(
-        name: "LFM2.5-24B-A2B (UD-IQ2_M)",
-        description: "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-IQ2_M quantization. Very compact variant. Always thinks before answering. 131k context. (7.54GB)",
-        url: "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-IQ2_M.gguf?download=true",
-        category: .text,
-        sizeBytes: 7535313152,
-        source: "LiquidAI",
-        supportsVision: false,
-        supportsAudio: false,
-        supportsThinking: false,
-        supportsGpu: true,
-        requirements: ModelRequirements(minRamGB: 10, recommendedRamGB: 12),
-        contextWindowSize: 131072,
-        modelFormat: .gguf,
-        additionalFiles: []
-    ),
-    AIModel(
-        name: "LFM2.5-24B-A2B (UD-Q2_K_XL)",
-        description: "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-Q2_K_XL quantization. Compact variant. Always thinks before answering. 131k context. (8.04GB)",
-        url: "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-Q2_K_XL.gguf?download=true",
-        category: .text,
-        sizeBytes: 8042561760,
-        source: "LiquidAI",
-        supportsVision: false,
-        supportsAudio: false,
-        supportsThinking: false,
-        supportsGpu: true,
-        requirements: ModelRequirements(minRamGB: 10, recommendedRamGB: 12),
-        contextWindowSize: 131072,
-        modelFormat: .gguf,
-        additionalFiles: []
-    ),
-    AIModel(
-        name: "LFM2.5-24B-A2B (UD-IQ3_XXS)",
-        description: "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-IQ3_XXS quantization. Balanced variant. Always thinks before answering. 131k context. (8.96GB)",
-        url: "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-IQ3_XXS.gguf?download=true",
-        category: .text,
-        sizeBytes: 8959328480,
+        sizeBytes: 9535455392,
         source: "LiquidAI",
         supportsVision: false,
         supportsAudio: false,
@@ -2785,17 +2731,17 @@ public static let models: [AIModel] = [
         additionalFiles: []
     ),
     AIModel(
-        name: "LFM2.5-24B-A2B (UD-Q3_K_XL)",
-        description: "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-Q3_K_XL quantization. Best quality of the low-bit variants. Always thinks before answering. 131k context. (10.95GB)",
-        url: "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-Q3_K_XL.gguf?download=true",
+        name: "LFM2.5-24B-A2B (Q4_0)",
+        description: "Liquid's 24B parameter MoE reasoning model (2B active). Q4_0 quantization-aware distilled (QAD) build. Always thinks before answering. 131k context. (13.58GB)",
+        url: "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF/resolve/d790f111166905bfb36a81e12a403701ac23a1ca/LFM2.5-24B-A2B-QAD-Q4_0.gguf?download=true",
         category: .text,
-        sizeBytes: 10947100928,
+        sizeBytes: 13578190880,
         source: "LiquidAI",
         supportsVision: false,
         supportsAudio: false,
         supportsThinking: false,
         supportsGpu: true,
-        requirements: ModelRequirements(minRamGB: 13, recommendedRamGB: 16),
+        requirements: ModelRequirements(minRamGB: 16, recommendedRamGB: 18),
         contextWindowSize: 131072,
         modelFormat: .gguf,
         additionalFiles: []
@@ -2963,6 +2909,40 @@ public static let models: [AIModel] = [
         requirements: ModelRequirements(minRamGB: 1, recommendedRamGB: 2),
         contextWindowSize: 0,
         modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    // MARK: - Aion 1.0 Instruct 2.3B (Microsoft GGUF, MIT; `aion` architecture from llmhub-aion.patch)
+    AIModel(
+        name: "Aion 1.0 Instruct 2.3B (Q4_0)",
+        description: "Microsoft's Aion 1.0 Instruct 2.3B, the small model built for on-device use in Windows. Q4_0 quantization, matching the block-32 int4 it was trained for. 32k context. MIT license. (1.40GB)",
+        url: "https://huggingface.co/timmyboy26/aion-1.0-instruct-2.3b-q4_0-gguf/resolve/b783c0eec446e1c4f02b60d2ca7a6e60e0533d7f/Aion-1.0-Instruct-2.3B-Q4_0.gguf?download=true",
+        category: .text,
+        sizeBytes: 1401770144,
+        source: "Microsoft",
+        supportsVision: false,
+        supportsAudio: false,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 3, recommendedRamGB: 4),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    // The same model as LiteRT-LM int8 (litert-torch export, stock LiteRT-LM, no runtime patch). Its embedded chat
+    // template also accepts list-of-parts content. The KV cache is fixed at 4,096 tokens and there is no MTP drafter.
+    AIModel(
+        name: "Aion 1.0 Instruct 2.3B (LiteRT-LM)",
+        description: "Microsoft's Aion 1.0 Instruct 2.3B, the small model built for on-device use in Windows, in LiteRT-LM format. INT8 quantization, runs on CPU and GPU. 4k context. MIT license. (2.33GB)",
+        url: "https://huggingface.co/timmyboy26/aion-1.0-instruct-2.3b-litert-lm/resolve/98f0ae6116bcdbff88044551d8bca77d9765c97a/Aion-1.0-Instruct-2.3B_q8_ekv4096.litertlm?download=true",
+        category: .text,
+        sizeBytes: 2333097680,
+        source: "Microsoft",
+        supportsVision: false,
+        supportsAudio: false,
+        supportsGpu: true,
+        supportsMtp: false,
+        requirements: ModelRequirements(minRamGB: 8, recommendedRamGB: 12),
+        contextWindowSize: 4096,
+        modelFormat: .litertlm,
         additionalFiles: []
     ),
     // MARK: - LFM3 VL 2B Models (LiquidAI Vision-Language GGUF, lfm1.0 license, images only)
@@ -3913,6 +3893,7 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,
@@ -3928,6 +3909,7 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,
@@ -3943,6 +3925,7 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,
@@ -3958,6 +3941,7 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,
@@ -3973,6 +3957,23 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Gemma 4 26B-A4B (QAT Q4_0, GGUF)",
+        description: "Google's official quantization-aware trained Gemma 4 26B-A4B Q4_0 GGUF, close to full-precision quality. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~14.44 GB download.",
+        url: "https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf/resolve/d1c082be9cf3c8a514acf63b8761f4b41935842e/gemma-4-26B_q4_0-it.gguf",
+        category: .multimodal,
+        sizeBytes: 14439363584,
+        source: "Google",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,
@@ -4025,6 +4026,167 @@ public static let models: [AIModel] = [
         additionalFiles: []
     ),
     
+    // MARK: - Inkling 2 Mini (Thinking Machines; 26.2B MoE, 3.4B active), unsloth's mainline-layout GGUFs (Mainline_Support)
+    AIModel(
+        name: "Inkling 2 Mini (UD-IQ1_S, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-IQ1_S GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~7.76 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ1_S.gguf_file",
+        category: .multimodal,
+        sizeBytes: 7764293056,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (UD-IQ1_M, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-IQ1_M GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~8.02 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ1_M.gguf_file",
+        category: .multimodal,
+        sizeBytes: 8024442304,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (UD-IQ2_XXS, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-IQ2_XXS GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~8.49 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ2_XXS.gguf_file",
+        category: .multimodal,
+        sizeBytes: 8486237632,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (UD-Q2_K_XL, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-Q2_K_XL GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~9.14 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-Q2_K_XL.gguf_file",
+        category: .multimodal,
+        sizeBytes: 9138716608,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (UD-IQ3_XXS, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-IQ3_XXS GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~11.66 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ3_XXS.gguf_file",
+        category: .multimodal,
+        sizeBytes: 11663310784,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (UD-Q3_K_XL, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-Q3_K_XL GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~13.63 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-Q3_K_XL.gguf_file",
+        category: .multimodal,
+        sizeBytes: 13631779296,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (UD-IQ4_XS, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-IQ4_XS GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~15.73 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ4_XS.gguf_file",
+        category: .multimodal,
+        sizeBytes: 15733756512,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (UD-Q4_K_M, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-Q4_K_M GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~16.61 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file",
+        category: .multimodal,
+        sizeBytes: 16610544608,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (UD-Q4_K_XL, GGUF)",
+        description: "Thinking Machines' Inkling 2 Mini UD-Q4_K_XL GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~17.63 GB download.",
+        url: "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file",
+        category: .multimodal,
+        sizeBytes: 17629760736,
+        source: "Thinking Machines via unsloth",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "Inkling 2 Mini (Vision Projector, Q8_0)",
+        description: "Vision Projector (mmproj) required to enable image input for Inkling 2 Mini GGUF models. Q8_0 variant from ggml-org. ~0.35 GB download.",
+        url: "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/e8a2cecf0e78914f07cc27b9be711a9b2c7561d9/mmproj-Inkling-2-Mini-Q8_0.gguf",
+        category: .multimodal,
+        sizeBytes: 345910944,
+        source: "Thinking Machines via ggml-org",
+        supportsVision: true,
+        supportsAudio: false,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 1, recommendedRamGB: 2),
+        contextWindowSize: 0,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    
     // MARK: - Gemma 4 31B (31B mixture, 4B active params)
     AIModel(
         name: "Gemma 4 31B (UD-IQ2_XXS, GGUF)",
@@ -4035,6 +4197,7 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,
@@ -4050,6 +4213,7 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,
@@ -4065,6 +4229,7 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,
@@ -4080,6 +4245,7 @@ public static let models: [AIModel] = [
         source: "Google via unsloth",
         supportsVision: true,
         supportsAudio: false,
+        supportsThinking: true,
         supportsGpu: true,
         requirements: ModelRequirements(minRamGB: 12, recommendedRamGB: 16),
         contextWindowSize: 32768,

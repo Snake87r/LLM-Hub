@@ -651,6 +651,8 @@
 "backend_npu" = "NPU (zeshoek)";
 "gpu_layers_label" = "GPU-lagen:%1$d";
 "gpu_layers_hint" = "Lagen overgebracht naar GPU/NPU. 0 = alleen CPU, 999 = alle lagen";
+"flash_streaming_title" = "Streamen vanaf opslag";
+"flash_streaming_hint" = "Helpt MoE-modellen te laden die groter zijn dan het RAM.";
 "thinking_toggle_label" = "Denk na";
 "gpu_not_supported" = "GPU wordt niet ondersteund door dit model";
 "load_model" = "Model laden";
@@ -908,11 +910,11 @@
 "hf_token_title" = "Hugging Face-token";
 "hf_token_subtitle" = "Persoonlijk toegangstoken voor modeldownloads";
 "hf_token_dialog_title" = "Hugging Face-toegangstoken";
-"hf_token_explanation" = "Als het standaardtoken mislukt, de limiet bereikt of voor modellen met een geaccepteerde licentie, voer dan uw persoonlijke leestoken in via huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Optioneel. Voer je persoonlijke leestoken van huggingface.co/settings/tokens in als downloads tegen een limiet aanlopen of een model een geaccepteerde licentie vereist.";
 "hf_token_placeholder" = "Persoonlijk token invoeren (hf_...)";
-"hf_token_using_default" = "Standaardtoken in gebruik";
+"hf_token_using_default" = "Geen token ingesteld";
 "hf_token_custom_active" = "Aangepast token actief";
-"hf_token_clear" = "Herstellen naar standaard";
+"hf_token_clear" = "Token verwijderen";
 
 /* Edit Prompt Template */
 "edit" = "Bewerken";
@@ -1004,3 +1006,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors of Draw Things .ckpt. Encoders/VAE: compatibele Draw Things .ckpt-bestanden. Embeddings: SafeTensors. Selecteer eerst het bijpassende model.";
 "image_extras_android_help" = "LoRA, CLIP overslaan en eigen encoders vereisen een geïmporteerd GGUF/SafeTensors-checkpoint. QNN/MNN-gewichten staan vast. LoRA/embeddings: SafeTensors.";
 "image_extras_import_location" = "Importeer checkpoints, LoRA's, encoders en promptlijsten via %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Overeenkomstdrempel";
+"rag_threshold_subtitle" = "Hoe nauw geheugen en documenten moeten overeenkomen met je bericht om gebruikt te worden. Lager vindt meer, hoger is strenger.";
+"rag_threshold_reset" = "Standaardwaarden herstellen";
+"rag_threshold_similarity_alone" = "Overeenkomst die op zichzelf genoeg is";
+"rag_threshold_similarity_with_overlap" = "Overeenkomst als woorden ook overlappen";
+"rag_threshold_overlap" = "Benodigde woordoverlap";
+"thinking_level" = "Denkniveau";
+"thinking_level_off" = "Uit";
+"thinking_level_none" = "Geen";
+"thinking_level_minimal" = "Minimaal";
+"thinking_level_low" = "Laag";
+"thinking_level_medium" = "Gemiddeld";
+"thinking_level_high" = "Hoog";
+"thinking_level_max" = "Maximaal";
+
+// Text to Speech
+"feature_text_to_speech" = "Tekst-naar-spraak";
+"feature_text_to_speech_desc" = "Laat elke tekst hardop voorlezen met de stemmen van je apparaat";
+"tts_input_hint" = "Voer hier tekst in of plak tekst...";
+"tts_speak_button" = "Hardop voorlezen";
+"tts_stop_button" = "Stop voorlezen";
+"tts_paste_button" = "Tekst plakken";
+"tts_clear_button" = "Wissen";
+"tts_word_count" = "%d woorden";

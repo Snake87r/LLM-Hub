@@ -666,6 +666,8 @@
 "creator_save_and_chat" = "Guardar y Chatear";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "Streaming desde almacenamiento";
+"flash_streaming_hint" = "Ayuda a cargar modelos MoE más grandes que la RAM.";
 "premium_title" = "LLM Hub Premium Lifetime";
 "premium_subtitle" = "Desbloquea la experiencia completa";
 "premium_feature_vibe_coder" = "VibeCoder – Constructor de código con IA";
@@ -871,11 +873,11 @@
 "hf_token_title" = "Token de Hugging Face";
 "hf_token_subtitle" = "Token de acceso personal para descargar modelos";
 "hf_token_dialog_title" = "Token de acceso de Hugging Face";
-"hf_token_explanation" = "Si el token predeterminado falla, alcanza límites de velocidad o al descargar modelos restringidos con licencia aceptada, ingresa tu token de lectura personal de huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Opcional. Introduce tu token personal de lectura de huggingface.co/settings/tokens si las descargas alcanzan el límite de solicitudes o un modelo exige aceptar una licencia.";
 "hf_token_placeholder" = "Ingresa token personal (hf_...)";
-"hf_token_using_default" = "Usando token predeterminado";
+"hf_token_using_default" = "Sin token";
 "hf_token_custom_active" = "Token personalizado activo";
-"hf_token_clear" = "Restablecer a predeterminado";
+"hf_token_clear" = "Quitar token";
 
 /* Edit Prompt Template */
 "edit" = "Editar";
@@ -967,3 +969,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors o .ckpt de Draw Things. Codificadores/VAE: .ckpt compatibles de Draw Things. Embeddings: SafeTensors. Selecciona primero el modelo correspondiente.";
 "image_extras_android_help" = "LoRA, el salto de CLIP y los codificadores personalizados requieren un checkpoint GGUF/SafeTensors importado. Los pesos QNN/MNN son fijos. LoRA/embeddings: SafeTensors.";
 "image_extras_import_location" = "Importa checkpoints, LoRA, codificadores y listas de prompts en %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Umbral de coincidencia";
+"rag_threshold_subtitle" = "Cuánto deben coincidir la memoria y los documentos con tu mensaje para usarse. Más bajo encuentra más, más alto es más estricto.";
+"rag_threshold_reset" = "Restablecer valores predeterminados";
+"rag_threshold_similarity_alone" = "Similitud que basta por sí sola";
+"rag_threshold_similarity_with_overlap" = "Similitud cuando también coinciden palabras";
+"rag_threshold_overlap" = "Coincidencia de palabras necesaria";
+"thinking_level" = "Nivel de razonamiento";
+"thinking_level_off" = "Desactivado";
+"thinking_level_none" = "Ninguno";
+"thinking_level_minimal" = "Mínimo";
+"thinking_level_low" = "Bajo";
+"thinking_level_medium" = "Medio";
+"thinking_level_high" = "Alto";
+"thinking_level_max" = "Máximo";
+
+// Text to Speech
+"feature_text_to_speech" = "Texto a voz";
+"feature_text_to_speech_desc" = "Escucha cualquier texto en voz alta con las voces de tu dispositivo";
+"tts_input_hint" = "Escribe o pega texto aquí...";
+"tts_speak_button" = "Leer en voz alta";
+"tts_stop_button" = "Detener lectura";
+"tts_paste_button" = "Pegar texto";
+"tts_clear_button" = "Borrar";
+"tts_word_count" = "%d palabras";

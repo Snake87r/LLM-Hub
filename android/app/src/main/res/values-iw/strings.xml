@@ -407,6 +407,14 @@
     <string name="enable_vision">אפשר ראייה (תמונות)</string>
     <string name="enable_audio">אפשר אודיו (קול)</string>
     <string name="enable_thinking">אפשר חשיבה</string>
+    <string name="thinking_level">רמת חשיבה</string>
+    <string name="thinking_level_off">כבוי</string>
+    <string name="thinking_level_none">ללא</string>
+    <string name="thinking_level_minimal">מינימלית</string>
+    <string name="thinking_level_low">נמוכה</string>
+    <string name="thinking_level_medium">בינונית</string>
+    <string name="thinking_level_high">גבוהה</string>
+    <string name="thinking_level_max">מרבית</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 לביצועים יציבים במכשירי 7–8GB, שקול להשבית אודיו כדי לחסוך בזיכרון GPU. ראייה יציבה יותר בדרך כלל.</string>
 
     <!-- General performance tip for all devices -->
@@ -804,6 +812,8 @@
 
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">הזרמה מהאחסון</string>
+    <string name="flash_streaming_hint">עוזר לטעון מודלי MoE גדולים מהזיכרון.</string>
 
     <!-- Premium / IAP -->
     <string name="premium_title">LLM Hub Premium לכל החיים</string>
@@ -998,11 +1008,11 @@
     <string name="hf_token_title">אסימון Hugging Face</string>
     <string name="hf_token_subtitle">אסימון גישה אישי להורדת מודלים</string>
     <string name="hf_token_dialog_title">אסימון גישה של Hugging Face</string>
-    <string name="hf_token_explanation">אם אסימון ברירת המחדל נכשל, מגיע למגבלת קצב או להורדת מודלים הדורשים רישיון מאושר, הזן את אסימון הקריאה האישי שלך מ-huggingface.co/settings/tokens.</string>
+    <string name="hf_token_explanation">אופציונלי. הזינו אסימון קריאה אישי מ-huggingface.co/settings/tokens אם ההורדות נתקלות במגבלת קצב או שמודל דורש אישור רישיון.</string>
     <string name="hf_token_placeholder">הזן אסימון אישי (hf_...)</string>
-    <string name="hf_token_using_default">בשימוש אסימון ברירת מחדל</string>
+    <string name="hf_token_using_default">לא הוגדר אסימון</string>
     <string name="hf_token_custom_active">אסימון מותאם אישית פעיל</string>
-    <string name="hf_token_clear">איפוס לברירת מחדל</string>
+    <string name="hf_token_clear">הסרת האסימון</string>
     <string name="gguf_vulkan_setting">מנוע GPU של GGUF</string>
     <string name="crash_recovery_title">האפליקציה נסגרה באופן בלתי צפוי</string>
     <string name="crash_recovery_message">אפשר לנסות לטעון מודל קטן יותר או להשתמש במעבד.</string>
@@ -1187,4 +1197,50 @@
     <string name="litert_tts_model_unavailable">מודל הדיבור הזה אינו זמין. השלימו את ההורדה שלו או בחרו מנוע TTS אחר בהגדרות.</string>
     <string name="litert_tts_speech_failed">לא ניתן היה ליצור דיבור. בחרו קול אחר או מנוע TTS אחר בהגדרות.</string>
     <string name="model_system_managed">מנוהל על ידי המערכת</string>
+    <string name="rag_threshold_title">סף התאמה</string>
+    <string name="rag_threshold_subtitle">עד כמה הזיכרון והמסמכים צריכים להתאים להודעה שלך כדי שישמשו. נמוך יותר מוצא יותר, גבוה יותר מחמיר יותר.</string>
+    <string name="rag_threshold_reset">איפוס לברירות המחדל</string>
+    <string name="rag_threshold_similarity_alone">דמיון שמספיק לבדו להתאמה</string>
+    <string name="rag_threshold_similarity_with_overlap">דמיון כשגם מילים חופפות</string>
+    <string name="rag_threshold_overlap">חפיפת מילים נדרשת</string>
+    <string name="rag_threshold_high_similarity">דמיון גבוה</string>
+    <string name="rag_threshold_high_overlap">חפיפת מילים נדרשת בדמיון גבוה</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">ערוך</string>
+    <string name="prompt_template">תבנית הנחיה</string>
+    <string name="edit_prompt_template">עריכת תבנית הנחיה</string>
+    <string name="prompt_template_none">ללא (ברירת מחדל)</string>
+    <string name="prompt_template_hint">השתמש ב-{{SYSTEM}}, {{USER}}, {{ASSISTANT}} כמצייני מיקום</string>
+    <string name="feature_image_inpainting">מחק אובייקטים</string>
+    <string name="feature_image_inpainting_desc">הסירו אובייקטים לא רצויים מהתמונות שלכם</string>
+    <string name="premium_feature_inpainting">מחק אובייקטים – הסרת אובייקטים לא רצויים מתמונות ישירות במכשיר</string>
+    <string name="image_inpainting_models_title">מודלים למחיקת אובייקטים</string>
+    <string name="image_inpainting_models_description">מודלים של בינה מלאכותית שמסירים אובייקטים מתמונות ומשלימים את הרקע. \"מהיר\" מתאים לאובייקטים קטנים, ו-HD לגדולים יותר (GPU, ובמקרה הצורך CPU).</string>
+    <string name="image_inpainting_download_model">הורידו מודל מחיקה</string>
+    <string name="image_inpainting_download_model_desc">הורידו את \"מהיר\" (MI-GAN) או HD (LaMa) כדי למחוק אובייקטים מהתמונות. הכול רץ במכשיר שלכם.</string>
+    <string name="image_inpainting_pick_photo">הקישו כדי לבחור תמונה</string>
+    <string name="image_inpainting_change_photo">בחירת תמונה אחרת</string>
+    <string name="image_inpainting_paint_hint">צבעו על מה שתרצו להסיר. צבטו בשתי אצבעות כדי להגדיל.</string>
+    <string name="image_inpainting_brush_size">גודל מברשת</string>
+    <string name="image_inpainting_undo">ביטול</string>
+    <string name="image_inpainting_clear">ניקוי</string>
+    <string name="image_inpainting_erase">מחיקה</string>
+    <string name="image_inpainting_erasing">מוחק %1$d מתוך %2$d…</string>
+    <string name="image_inpainting_cpu_note">פועל על ה-CPU. זה עשוי לקחת זמן.</string>
+    <string name="image_inpainting_compare">לחצו לחיצה ארוכה להשוואה</string>
+    <string name="image_inpainting_before">לפני</string>
+    <string name="image_inpainting_save">שמירה</string>
+    <string name="image_inpainting_share">שיתוף</string>
+    <string name="image_inpainting_saved">נשמר בגלריה</string>
+    <string name="image_inpainting_save_failed">לא ניתן היה לשמור את התמונה</string>
+    <string name="image_inpainting_share_failed">לא ניתן היה לשתף את התמונה</string>
+    <string name="image_inpainting_failed">המחיקה נכשלה: %1$s</string>
+    <string name="image_inpainting_open_failed">לא ניתן לפתוח את התמונה הזו</string>
+    <string name="music_live_generation">יצירה בזמן אמת</string>
+    <string name="music_unlimited_duration">משך ללא הגבלה</string>
+    <string name="music_locked_screen_supported">תומך ביצירה ובהשמעה של מוזיקה כשהמסך נעול.</string>
+    <string name="music_stop_generation">עצירת היצירה</string>
+    <string name="music_live_pause">השהיה</string>
+    <string name="music_live_resume">המשך</string>
 </resources>

@@ -70,7 +70,7 @@ enum class ModelFormat {
 }
 
 enum class DownloadCategory {
-    MULTIMODAL, TEXT, ASR, TTS, EMBEDDING, IMAGE_GENERATION, IMAGE_UPSCALE, MUSIC_GENERATION, VIDEO_GENERATION
+    MULTIMODAL, TEXT, ASR, TTS, EMBEDDING, IMAGE_GENERATION, IMAGE_UPSCALE, IMAGE_INPAINTING, MUSIC_GENERATION, VIDEO_GENERATION
 }
 
 /**
@@ -85,7 +85,7 @@ private fun is8Gen4Device(): Boolean = DeviceInfo.isQualcommNpuSupported()
 
 private fun is8GenFamilyDeviceForQnn(): Boolean {
     return when (DeviceInfo.getChipsetSuffix()) {
-        "8gen1", "8gen2", "8gen3", "8gen4", "8gen5" -> true
+        "8gen1", "8gen2", "8gen3", "8gen4", "8gen5", "8gen6" -> true
         else -> false
     }
 }
@@ -145,6 +145,8 @@ fun ModelDownloadScreen(
     val imageGenGrouped = imageGenerationModels.groupBy { it.name.substringBefore("(").trim() }
     val imageUpscaleModels = models.filter { it.category == "image_upscale" }
     val imageUpscaleGrouped = imageUpscaleModels.groupBy { it.name.substringBefore("(").trim() }
+    val imageInpaintingModels = models.filter { it.category == com.llmhub.llmhub.data.InpaintModels.CATEGORY }
+    val imageInpaintingGrouped = imageInpaintingModels.groupBy { it.name.substringBefore("(").trim() }
     val musicGenModels = models.filter { it.category == "music_generation" }
     val musicGenGrouped = musicGenModels.groupBy { it.name.substringBefore("(").trim() }
     val videoGenModels = models.filter { it.isVideoGenerationModel() }
@@ -163,6 +165,7 @@ fun ModelDownloadScreen(
         DownloadCategory.EMBEDDING,
         DownloadCategory.IMAGE_GENERATION,
         DownloadCategory.IMAGE_UPSCALE,
+        DownloadCategory.IMAGE_INPAINTING,
         DownloadCategory.MUSIC_GENERATION,
         DownloadCategory.VIDEO_GENERATION
     )
@@ -259,6 +262,7 @@ fun ModelDownloadScreen(
                         DownloadCategory.EMBEDDING -> stringResource(R.string.embedding_models)
                         DownloadCategory.IMAGE_GENERATION -> stringResource(R.string.image_generation_models)
                         DownloadCategory.IMAGE_UPSCALE -> stringResource(R.string.image_upscale_models_title)
+                        DownloadCategory.IMAGE_INPAINTING -> stringResource(R.string.image_inpainting_models_title)
                         DownloadCategory.MUSIC_GENERATION -> stringResource(R.string.music_generation_models)
                         DownloadCategory.VIDEO_GENERATION -> stringResource(R.string.video_generation_models)
                     }
@@ -270,6 +274,7 @@ fun ModelDownloadScreen(
                         DownloadCategory.EMBEDDING -> embeddingModels.size
                         DownloadCategory.IMAGE_GENERATION -> imageGenerationModels.size
                         DownloadCategory.IMAGE_UPSCALE -> imageUpscaleModels.size
+                        DownloadCategory.IMAGE_INPAINTING -> imageInpaintingModels.size
                         DownloadCategory.MUSIC_GENERATION -> musicGenModels.size
                         DownloadCategory.VIDEO_GENERATION -> videoGenModels.size
                     }
@@ -403,6 +408,23 @@ fun ModelDownloadScreen(
                             Text(stringResource(R.string.image_upscale_models_description), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         imageUpscaleGrouped.forEach { (family, variants) ->
+                            item {
+                                ModelFamilyCard(
+                                    family = family,
+                                    variants = variants,
+                                    context = context,
+                                    viewModel = downloadViewModel,
+                                    isMultimodal = false,
+                                    onDownload = { downloadViewModel.downloadModel(it) }
+                                )
+                            }
+                        }
+                    }
+                    DownloadCategory.IMAGE_INPAINTING -> {
+                        item {
+                            Text(stringResource(R.string.image_inpainting_models_description), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        imageInpaintingGrouped.forEach { (family, variants) ->
                             item {
                                 ModelFamilyCard(
                                     family = family,
@@ -596,7 +618,8 @@ private fun ModelFamilyCard(
                         onCancel = { viewModel.cancelDownload(it) },
                         onPause = { viewModel.pauseDownload(it) },
                         onResume = { viewModel.resumeDownload(it) },
-                        onDelete = { viewModel.deleteModel(it) }
+                        onDelete = { viewModel.deleteModel(it) },
+                        onSavePromptTemplate = { viewModel.updatePromptTemplate(model.name, it) }
                     )
                 }
             }
@@ -612,7 +635,8 @@ private fun ModelVariantItem(
     onCancel: (LLMModel) -> Unit,
     onPause: (LLMModel) -> Unit,
     onResume: (LLMModel) -> Unit,
-    onDelete: (LLMModel) -> Unit
+    onDelete: (LLMModel) -> Unit,
+    onSavePromptTemplate: ((String?) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
     var exportError by remember { mutableStateOf<String?>(null) }
@@ -867,7 +891,12 @@ private fun ModelVariantItem(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            
+
+            // Imported GGUF models: the user's own chat format (llama.cpp is the only engine that takes it).
+            if (onSavePromptTemplate != null && model.source == "Custom" && model.modelFormat == "gguf" && model.isDownloaded) {
+                PromptTemplateSection(model = model, onSave = onSavePromptTemplate)
+            }
+
             // Action button
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1038,6 +1067,123 @@ private fun ModelVariantItem(
     }
 }
 
+/** The imported model's prompt template, a short preview and an Edit button that opens [PromptTemplateDialog]. */
+@Composable
+private fun PromptTemplateSection(model: LLMModel, onSave: (String?) -> Unit) {
+    var editing by remember { mutableStateOf(false) }
+    val template = model.promptTemplate?.takeIf { it.isNotBlank() }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.FormatQuote,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = stringResource(R.string.prompt_template),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { editing = true }) {
+                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(stringResource(R.string.edit))
+            }
+        }
+        if (template != null) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = template,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(8.dp)
+                )
+            }
+        } else {
+            Text(
+                text = stringResource(R.string.prompt_template_none),
+                style = MaterialTheme.typography.bodySmall,
+                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
+    if (editing) {
+        PromptTemplateDialog(
+            initial = template.orEmpty(),
+            onDismiss = { editing = false },
+            onSave = {
+                onSave(it)
+                editing = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun PromptTemplateDialog(initial: String, onDismiss: () -> Unit, onSave: (String?) -> Unit) {
+    var text by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.edit_prompt_template)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    placeholder = {
+                        Text(
+                            stringResource(R.string.prompt_template_placeholder),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                    minLines = 5,
+                    maxLines = 12,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = stringResource(R.string.prompt_template_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (text.isNotEmpty()) {
+                    TextButton(
+                        onClick = { text = "" },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Text(stringResource(R.string.clear))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(text.takeIf { it.isNotBlank() }) }) {
+                Text(stringResource(R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.cancel))
+            }
+        }
+    )
+}
+
 private fun resolveLocalModelFiles(model: LLMModel, context: Context): List<File> {
     val files = mutableListOf<File>()
     val modelsDir = File(context.filesDir, "models")
@@ -1049,6 +1195,14 @@ private fun resolveLocalModelFiles(model: LLMModel, context: Context): List<File
             files += dir.listFiles()?.filter { it.isFile } ?: emptyList()
         }
         return files.sortedBy { it.name.lowercase() }
+    }
+
+    if (model.category == com.llmhub.llmhub.data.InpaintModels.CATEGORY) {
+        val dir = com.llmhub.llmhub.data.InpaintModels.modelDir(context, model)
+        if (dir.exists() && dir.isDirectory) {
+            files += dir.listFiles()?.filter { it.isFile } ?: emptyList()
+        }
+        return files
     }
 
     if (model.category == "image_upscale") {

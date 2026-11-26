@@ -74,6 +74,8 @@ interface InferenceService {
     fun isNpuBackendEnabled(): Boolean = false
     /** Decode speed in tok/s from the most recent generation; null if unavailable. */
     fun getLastDecodeSpeedTokPerSec(): Double? = null
+    /** Tokens the engine generated in the most recent reply (its own count); null if unavailable. */
+    fun getLastGeneratedTokenCount(): Int? = null
     /** Actual context window (in tokens) the model was loaded with; null if unknown. */
     fun getLoadedContextSize(): Int? = null
     // Return the applied/effective max tokens for a model (honors overrides)
@@ -193,7 +195,9 @@ class MediaPipeInferenceService(private val applicationContext: Context) : Infer
         Log.d(TAG, "Set generation parameters: maxTokens=$maxTokens contextWindow=$contextWindow topK=$topK topP=$topP temperature=$temperature")
     }
 
-    override suspend fun unloadModel() {
+    // Off the main thread: callers such as leaving AI Chat run on it, and session.close() waits for
+    // MediaPipe's graph to go idle after the cancel below (ANR in 4.6.8).
+    override suspend fun unloadModel(): Unit = withContext(Dispatchers.IO) {
         sessionMutex.withLock {
             Log.d(TAG, "Unloading current model: ${currentModel?.name}")
             

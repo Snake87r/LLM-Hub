@@ -51,6 +51,77 @@ class LLMBackend: ObservableObject {
         return normalized.contains("muse glimmer") || normalized.contains("muse-glimmer")
     }
 
+    /// Gemma 4 26B-A4B and 31B GGUF builds: the Gemma 4 GGUFs whose catalog entries have the thinking switch.
+    nonisolated static func isGemma4ThinkingGgufName(_ modelName: String?) -> Bool {
+        guard let lower = modelName?.lowercased() else { return false }
+        return (lower.contains("gemma 4") || lower.contains("gemma-4"))
+            && (lower.contains("26b-a4b") || lower.contains("31b"))
+            && lower.contains("gguf") && !lower.contains("vision projector")
+    }
+
+    private static let gemma4ChannelOpen = "<|channel>"
+    private static let gemma4ChannelClose = "<channel|>"
+    private static let gemma4ThoughtLabel = "thought\n"
+
+    /// Wraps a plain prompt the way the Gemma 4 GGUF's chat template does (llama.cpp's built-in template list has
+    /// no Gemma 4 format, so its template cannot be applied for us). llama.cpp adds <bos>.
+    private static func buildGemma4Prompt(prompt: String, systemPrompt: String?, thinkingEnabled: Bool) -> String {
+        let system = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var text = system.isEmpty ? "" : "<|turn>system\n\(system)<turn|>\n"
+        text += "<|turn>user\n\(prompt.trimmingCharacters(in: .whitespacesAndNewlines))<turn|>\n<|turn>model\n"
+        return applyGemma4ThinkingSwitch(text, thinkingEnabled: thinkingEnabled)
+    }
+
+    /// Switches thinking in a Gemma 4 prompt the way its template does: <|think|> at the top of the first system
+    /// turn (adding an empty system turn if there is none) to think, or an empty thought channel after the final
+    /// "<|turn>model" to answer directly.
+    private static func applyGemma4ThinkingSwitch(_ prompt: String, thinkingEnabled: Bool) -> String {
+        let systemHeader = "<|turn>system\n"
+        var text = String(prompt.drop(while: { $0.isWhitespace }))
+        let emptyThought = gemma4ChannelOpen + gemma4ThoughtLabel + gemma4ChannelClose
+        if thinkingEnabled {
+            guard !text.contains("<|think|>") else { return text }
+            if text.hasPrefix(systemHeader) {
+                text.insert(contentsOf: "<|think|>\n", at: text.index(text.startIndex, offsetBy: systemHeader.count))
+            } else {
+                text = systemHeader + "<|think|>\n<turn|>\n" + text
+            }
+        } else if text.hasSuffix("<|turn>model\n") {
+            text += emptyThought
+        } else if text.hasSuffix("<|turn>model") {
+            text += "\n" + emptyThought
+        }
+        return text
+    }
+
+    /// Gemma 4's cumulative output with thinking on: "<|channel>thought\n...<channel|>answer" becomes the app's
+    /// thinking sentinels around the reasoning. An empty thought channel shows no thinking block.
+    private static func normalizeGemma4ThinkingOutput(_ raw: String) -> String {
+        let text = raw.replacingOccurrences(of: "<turn|>", with: "")
+        guard let openRange = text.range(of: gemma4ChannelOpen) else {
+            let leading = String(text.drop(while: { $0.isWhitespace }))
+            if !leading.isEmpty && gemma4ChannelOpen.hasPrefix(leading) { return "" }
+            return text
+        }
+        var body = String(text[openRange.upperBound...])
+        if body.count < gemma4ThoughtLabel.count && gemma4ThoughtLabel.hasPrefix(body) { return "" }
+        if body.hasPrefix("thought") { body.removeFirst("thought".count) }
+        if body.hasPrefix("\n") { body.removeFirst() }
+        if let closeRange = body.range(of: gemma4ChannelClose) {
+            let thought = body[..<closeRange.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            let answer = String(body[closeRange.upperBound...].drop(while: { $0.isWhitespace }))
+            return thought.isEmpty ? answer : thinkingSentinelOpen + thought + thinkingSentinelClose + answer
+        }
+        // Still reasoning: hold back a partial "<channel|>" at the end.
+        for length in stride(from: min(gemma4ChannelClose.count - 1, body.count), to: 0, by: -1)
+            where body.hasSuffix(String(gemma4ChannelClose.prefix(length))) {
+            body.removeLast(length)
+            break
+        }
+        let thought = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return thought.isEmpty ? "" : thinkingSentinelOpen + thought
+    }
+
     private static func buildMuseGlimmerPrompt(prompt: String, systemPrompt: String?, thinkingEnabled: Bool, includeRawPrefix: Bool = true) -> String {
         let cleanPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let systemContent = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -65,7 +136,7 @@ class LLMBackend: ObservableObject {
         let validRecipients = thinkingEnabled ? "\"self\", \"user\"" : "\"user\""
         parts.append(contentsOf: [
             "<|begin_of_text|>",
-            "<|start|>system<|message|>\(effectiveSystem)\nKnowledge cutoff: 2026-01-04.\nCurrent date: \(dateFormatter.string(from: Date())).\n\nReasoning strength: high.\n\n# Valid recipients: \(validRecipients).<|eot|>",
+            "<|start|>system<|message|>\(effectiveSystem)\nKnowledge cutoff: 2026-01-04.\nCurrent date: \(dateFormatter.string(from: Date())).\n\nReasoning strength: \(ThinkingLevels.museStrength).\n\n# Valid recipients: \(validRecipients).<|eot|>",
             "<|start|>user<|message|>\(cleanPrompt)<|eot|>"
         ])
         parts.append(thinkingEnabled
@@ -86,7 +157,7 @@ class LLMBackend: ObservableObject {
         if !systemContent.isEmpty {
             parts.append("<|im_start|>system\n\(systemContent)<|im_end|>\n")
         }
-        parts.append("<|im_start|>user\n\(cleanPrompt)<|im_end|>\n")
+        parts.append("<|im_start|>user\n\(ThinkingLevels.graniteUser(cleanPrompt, thinkingEnabled: thinkingEnabled))<|im_end|>\n")
         if thinkingEnabled {
             parts.append("<|im_start|>assistant\n<think>\n")
         } else {
@@ -330,11 +401,14 @@ class LLMBackend: ObservableObject {
             messages.insert(HarmonyPromptMessage(role: "system", content: "You are a helpful assistant."), at: 0)
         }
 
-        var parts = ["__RAW_PROMPT__"]
+        // The model's own system header carries the reasoning level; the app's system prompt is the developer message.
+        var parts = ["__RAW_PROMPT__", ThinkingLevels.harmonySystemHeader(thinkingEnabled: thinkingEnabled)]
         for message in messages {
             let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty else { continue }
-            parts.append("<|start|>\(message.role)<|message|>\(content)<|end|>")
+            parts.append(message.role == "system"
+                ? ThinkingLevels.harmonyDeveloper(content)
+                : "<|start|>\(message.role)<|message|>\(content)<|end|>")
         }
         if thinkingEnabled {
             parts.append(Self.harmonyAssistantHeader)
@@ -620,7 +694,8 @@ class LLMBackend: ObservableObject {
     }
 
     private func filename(from url: URL) -> String {
-        URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.split(separator: "/").last.map(String.init) ?? url.lastPathComponent
+        AIModel.localFileName(forRemoteName:
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.split(separator: "/").last.map(String.init) ?? url.lastPathComponent)
     }
 
     private func loadedAIModel() -> AIModel? {
@@ -952,13 +1027,13 @@ class LLMBackend: ObservableObject {
             let contextSize = clampedContextWindow(contextWindow, for: model)
             let isCPU = selectedBackend.caseInsensitiveCompare("CPU") == .orderedSame
             let maxLayers = modelMaxGpuLayers(for: model)
-            let storedLayers = UserDefaults.standard.object(forKey: "gpu_layers_\(model.id)") != nil
-                ? UserDefaults.standard.integer(forKey: "gpu_layers_\(model.id)") : maxLayers
-            let effectiveLayers = (storedLayers == 999 && maxLayers != GGUFLayerLimits.unknown) ? maxLayers : storedLayers
-            let gpuLayers = isCPU ? 0 : max(0, effectiveLayers)
+            let flash = Self.flashStreamingEnabled(for: model, path: modelPath)
+            // Flash streaming: the prompt on the GPU, decode on the CPU, no layers on the GPU.
+            let gpuLayers = isCPU || flash ? 0 : storedGpuLayers(for: model)
             try await DirectLlamaCppBackend.shared.load(
                 path: modelPath, projector: projector,
-                contextSize: contextSize, gpuLayers: gpuLayers
+                contextSize: contextSize, gpuLayers: gpuLayers,
+                flashStreaming: flash, gpuPrefill: !isCPU
             )
             isLoaded = true
             currentlyLoadedModel = model.name
@@ -969,6 +1044,25 @@ class LLMBackend: ObservableObject {
         throw NSError(domain: "LLMBackend", code: -122, userInfo: [
             NSLocalizedDescriptionKey: "Unsupported language model format"
         ])
+    }
+
+    /// MoE GGUFs stream their experts from storage (CPU) unless the user turned flash streaming off for the model.
+    static func flashStreamingEnabled(for model: AIModel, path: String) -> Bool {
+        guard GGUFLayerLimits.isMoe(URL(fileURLWithPath: path)) else { return false }
+        return UserDefaults.standard.object(forKey: flashStreamingKey(for: model)) as? Bool ?? true
+    }
+
+    static func flashStreamingKey(for model: AIModel) -> String { "flash_streaming_\(model.id)" }
+
+    /// The saved GPU layer count for a GPU load, all layers by default. Not used under flash streaming, which reads the
+    /// prompt on the GPU and decodes on the CPU.
+    func storedGpuLayers(for model: AIModel) -> Int {
+        let maxLayers = modelMaxGpuLayers(for: model)
+        let key = "gpu_layers_\(model.id)"
+        guard UserDefaults.standard.object(forKey: key) != nil else { return maxLayers }
+        let stored = UserDefaults.standard.integer(forKey: key)
+        if stored == 999, maxLayers != GGUFLayerLimits.unknown { return maxLayers }
+        return max(0, stored)
     }
 
     // MARK: - LiteRT-LM load path
@@ -1069,6 +1163,9 @@ class LLMBackend: ObservableObject {
         let isHarmonyModel = Self.isHarmonyModelName(loadedModelName)
         let isMuseGlimmerModel = Self.isMuseGlimmerModelName(loadedModelName)
         let isGranite42Model = Self.isGranite42ModelName(loadedModelName)
+        let isGemma4ThinkingModel = loadedModel?.modelFormat == .gguf && modelSupportsThinking
+            && Self.isGemma4ThinkingGgufName(loadedModelName)
+        let isInklingModel = loadedModel?.modelFormat == .gguf && InklingFormat.isInklingName(loadedModelName)
         let useMuseGlimmerThinking = modelSupportsThinking && enableThinking
         let rawPrompt: String
         if isHarmonyModel && !prompt.hasPrefix("__RAW_PROMPT__") {
@@ -1159,6 +1256,19 @@ class LLMBackend: ObservableObject {
                 } else {
                     usePrompt = strippedPrompt
                 }
+            } else if isGemma4ThinkingModel && strippedPrompt.contains("<|turn>") {
+                usePrompt = Self.applyGemma4ThinkingSwitch(strippedPrompt, thinkingEnabled: enableThinking)
+            } else if isGemma4ThinkingModel && !prompt.hasPrefix("__RAW_PROMPT__") {
+                usePrompt = Self.buildGemma4Prompt(
+                    prompt: strippedPrompt, systemPrompt: effectiveSystemPrompt, thinkingEnabled: enableThinking
+                )
+            } else if isInklingModel {
+                usePrompt = strippedPrompt.contains(InklingFormat.user)
+                    ? InklingFormat.applyingEffort(strippedPrompt, thinkingEnabled: modelSupportsThinking && enableThinking)
+                    : InklingFormat.buildPrompt(
+                        prompt: strippedPrompt, systemPrompt: effectiveSystemPrompt,
+                        thinkingEnabled: modelSupportsThinking && enableThinking
+                    )
             } else {
                 usePrompt = strippedPrompt
             }
@@ -1167,7 +1277,7 @@ class LLMBackend: ObservableObject {
         // DirectLlamaCppBackend feeds text verbatim, so non-raw prompts that no
         // family-specific branch above formatted still need the GGUF's chat template.
         // Without it the model treats the prompt as a document and just continues it.
-        let handledByFamilyTemplate = isLfmModel || isLfm3Model || isPhi4MiniModel || isHarmonyModel || isMuseGlimmerModel || isGranite42Model
+        let handledByFamilyTemplate = isLfmModel || isLfm3Model || isPhi4MiniModel || isHarmonyModel || isMuseGlimmerModel || isGranite42Model || isGemma4ThinkingModel || isInklingModel
         if let model = loadedModel, model.modelFormat == .gguf,
            !prompt.hasPrefix("__RAW_PROMPT__"), !handledByFamilyTemplate,
            let templated = await DirectLlamaCppBackend.shared.applyChatTemplate(
@@ -1186,12 +1296,12 @@ class LLMBackend: ObservableObject {
                 }
                 let path = try resolveModelGGUFPath(for: model)
                 let isCPU = selectedBackend.caseInsensitiveCompare("CPU") == .orderedSame
-                let layers = UserDefaults.standard.object(forKey: "gpu_layers_\(model.id)") != nil
-                    ? UserDefaults.standard.integer(forKey: "gpu_layers_\(model.id)") : 999
+                let flash = Self.flashStreamingEnabled(for: model, path: path)
                 try await DirectLlamaCppBackend.shared.load(
                     path: path, projector: projector,
                     contextSize: clampedContextWindow(contextWindow, for: model),
-                    gpuLayers: isCPU ? 0 : max(0, layers)
+                    gpuLayers: isCPU || flash ? 0 : storedGpuLayers(for: model),
+                    flashStreaming: flash, gpuPrefill: !isCPU
                 )
                 #if canImport(UIKit)
                 // Keep vision input at 448 pixels. Sending the full-resolution photo makes
@@ -1209,6 +1319,9 @@ class LLMBackend: ObservableObject {
             if imageData != nil, isLfm3Model {
                 usePrompt = Self.insertingLfm3ImageMarker(DirectLlamaCppBackend.mediaMarker, into: usePrompt)
             }
+            if imageData != nil, isInklingModel, !usePrompt.contains(DirectLlamaCppBackend.mediaMarker) {
+                usePrompt = InklingFormat.insertingImageMarker(DirectLlamaCppBackend.mediaMarker, into: usePrompt)
+            }
 
             let effectiveStops = stopSequences.isEmpty && isPhi4MiniModel
                 ? ["<|end|>", "<|user|>", "<|system|>"]
@@ -1219,23 +1332,31 @@ class LLMBackend: ObservableObject {
             let stream = await DirectLlamaCppBackend.shared.stream(
                 prompt: usePrompt, imageData: imageData,
                 maxTokens: effectiveMaxTokens, temperature: temperature,
-                topK: topK, topP: topP, stopSequences: effectiveStops
+                topK: topK, topP: topP, stopSequences: effectiveStops,
+                renderSpecialTokens: isInklingModel
             )
             // When the prompt pre-fills an open <think> (LFM, Granite 4.2), the model's output
             // never contains it. Re-add it so the UI can tell reasoning from the answer even if
             // generation stops before </think>.
             let promptOpensThink = usePrompt.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("<think>")
+            let showsGemma4Thinking = isGemma4ThinkingModel && enableThinking
             for try await update in stream {
                 try Task.checkCancellation()
                 let rawText = promptOpensThink && !update.text.contains("<think>")
                     ? "<think>\n" + update.text : update.text
-                let gemmaText = (loadedModelName.range(of: "gemma 4", options: .caseInsensitive) != nil ||
-                                 loadedModelName.range(of: "gemma-4", options: .caseInsensitive) != nil)
+                let gemmaText = showsGemma4Thinking
+                    ? Self.normalizeGemma4ThinkingOutput(rawText)
+                    : (loadedModelName.range(of: "gemma 4", options: .caseInsensitive) != nil ||
+                       loadedModelName.range(of: "gemma-4", options: .caseInsensitive) != nil)
                     ? Self.cleanGemma4Output(rawText) : rawText
                 let museText = isMuseGlimmerModel
                     ? Self.normalizeMuseGlimmerOutput(gemmaText, thinkingEnabled: enableThinking)
                     : gemmaText
-                let display = isHarmonyModel ? Self.normalizeHarmonyOutput(museText).0 : museText
+                let display = isInklingModel
+                    ? InklingFormat.normalizeOutput(
+                        update.text, thinkingEnabled: modelSupportsThinking && enableThinking,
+                        open: Self.thinkingSentinelOpen, close: Self.thinkingSentinelClose)
+                    : isHarmonyModel ? Self.normalizeHarmonyOutput(museText).0 : museText
                 onUpdate(display, update.completionTokens, update.tokensPerSecond)
             }
             return
@@ -1244,5 +1365,226 @@ class LLMBackend: ObservableObject {
         throw NSError(domain: "LLMBackend", code: -122, userInfo: [
             NSLocalizedDescriptionKey: "Unsupported language model format"
         ])
+    }
+}
+
+/// Inkling 2 (Thinking Machines) chat format, written like the GGUF's chat template (llama.cpp's built-in template
+/// list has no Inkling format). Every message is a block closed by <|end_message|>; thinking is set by a system block,
+/// "Thinking effort level: <0..0.99>", before the first non-system message; there is no generation prompt (the model
+/// opens its own <|message_model|> block). The model writes <|content_thinking|> and <|content_text|> blocks.
+/// Models whose chat template takes a thinking level (mirrors Android's ThinkingLevels). The first level is the lowest
+/// choice, None, replaces the thinking switch: thinking off for models that can stop thinking; for Inkling 2, which
+/// has no off, its lowest level ("none", effort 0), which still thinks, and that thought is shown.
+///  - Inkling 2: "Thinking effort level: <0..0.99>" (InklingFormat.effortLevels, InklingFormat.savedEffort).
+///  - Muse Glimmer: "Reasoning strength: low / medium / high / xhigh" (template default high).
+///  - GPT-OSS: "Reasoning: low / medium / high" in the Harmony system header (template default medium).
+///  - Granite 4.2: low effort appends "{reasoning effort: low}" to the last user message; otherwise normal (high).
+/// Effort values other than Inkling's are codes 1...4 (low, medium, high, xhigh).
+enum ThinkingLevels {
+    struct Level { let labelKey: String; let effort: Double }
+    enum Family: String { case inkling, muse, gptOss = "gpt_oss", granite }
+
+    static let low = 1.0, medium = 2.0, high = 3.0, xhigh = 4.0
+
+    static func family(_ name: String?) -> Family? {
+        guard let lower = name?.lowercased(), !lower.contains("vision projector") else { return nil }
+        if InklingFormat.isInklingName(lower) { return .inkling }
+        if lower.contains("muse glimmer") || lower.contains("muse-glimmer") { return .muse }
+        if lower.contains("gpt-oss") || lower.contains("gpt_oss") { return .gptOss }
+        if lower.contains("granite 4.2") || lower.contains("granite-4.2") { return .granite }
+        return nil
+    }
+
+    static func levels(_ family: Family) -> [Level] {
+        let none = Level(labelKey: "thinking_level_none", effort: 0)
+        switch family {
+        case .inkling:
+            let keys = ["thinking_level_none", "thinking_level_minimal", "thinking_level_low",
+                        "thinking_level_medium", "thinking_level_high", "thinking_level_max"]
+            return zip(keys, InklingFormat.effortLevels).map { Level(labelKey: $0, effort: $1) }
+        case .muse:
+            return [none, Level(labelKey: "thinking_level_low", effort: low), Level(labelKey: "thinking_level_medium", effort: medium),
+                    Level(labelKey: "thinking_level_high", effort: high), Level(labelKey: "thinking_level_max", effort: xhigh)]
+        case .gptOss:
+            return [none, Level(labelKey: "thinking_level_low", effort: low), Level(labelKey: "thinking_level_medium", effort: medium),
+                    Level(labelKey: "thinking_level_high", effort: high)]
+        case .granite:
+            return [none, Level(labelKey: "thinking_level_low", effort: low), Level(labelKey: "thinking_level_high", effort: high)]
+        }
+    }
+
+    static func defaultEffort(_ family: Family) -> Double {
+        switch family {
+        case .inkling: return 0.7
+        case .muse, .granite: return high
+        case .gptOss: return medium
+        }
+    }
+
+    /// The level chosen in the settings while thinking is on, or the model's default.
+    static func savedEffort(_ family: Family) -> Double {
+        if family == .inkling { return InklingFormat.savedEffort }
+        let saved = UserDefaults.standard.object(forKey: "thinking_effort_\(family.rawValue)") as? Double
+        guard let saved, levels(family).dropFirst().contains(where: { abs($0.effort - saved) < 0.001 }) else {
+            return defaultEffort(family)
+        }
+        return saved
+    }
+
+    static func setSavedEffort(_ family: Family, _ effort: Double) {
+        if family == .inkling { InklingFormat.savedEffort = effort; return }
+        UserDefaults.standard.set(effort, forKey: "thinking_effort_\(family.rawValue)")
+    }
+
+    /// The words the Muse Glimmer and GPT-OSS templates use for an effort code.
+    static func word(_ effort: Double) -> String {
+        effort <= low ? "low" : effort <= medium ? "medium" : effort <= high ? "high" : "xhigh"
+    }
+
+    /// Muse Glimmer's "Reasoning strength" value.
+    static var museStrength: String { word(savedEffort(.muse)) }
+
+    /// Granite 4.2's last user message: "{reasoning effort: low}" appended at the low level, as its template does.
+    static func graniteUser(_ text: String, thinkingEnabled: Bool) -> String {
+        thinkingEnabled && savedEffort(.granite) <= low ? text + "\n\n{reasoning effort: low}" : text
+    }
+
+    /// GPT-OSS's Harmony system header with its reasoning level (low when thinking is off), as the model's template
+    /// writes it; the app's own system prompt then goes in a developer message.
+    static func harmonySystemHeader(thinkingEnabled: Bool) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let level = thinkingEnabled ? min(savedEffort(.gptOss), high) : low
+        return "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\n" +
+            "Knowledge cutoff: 2024-06\nCurrent date: \(formatter.string(from: Date()))\n\n" +
+            "Reasoning: \(word(level))\n\n" +
+            "# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|>"
+    }
+
+    /// An app system prompt as the Harmony developer message.
+    static func harmonyDeveloper(_ instructions: String) -> String {
+        "<|start|>developer<|message|># Instructions\n\n\(instructions)<|end|>"
+    }
+}
+
+enum InklingFormat {
+    static let model = "<|message_model|>"
+    static let user = "<|message_user|>"
+    static let system = "<|message_system|>"
+    static let think = "<|content_thinking|>"
+    static let text = "<|content_text|>"
+    static let end = "<|end_message|>"
+    static let endSampling = "<|content_model_end_sampling|>"
+
+    nonisolated static func isInklingName(_ name: String?) -> Bool {
+        guard let lower = name?.lowercased() else { return false }
+        return lower.contains("inkling") && !lower.contains("vision projector")
+    }
+
+    /// The template's levels: none, minimal, low, medium, high (its default) and max (also "xhigh").
+    static let effortLevels: [Double] = [0, 0.1, 0.2, 0.7, 0.9, 0.99]
+    static let effortKey = "inkling_thinking_effort"
+
+    /// The thinking level chosen in the settings while thinking is on (high until one is chosen).
+    static var savedEffort: Double {
+        get { (UserDefaults.standard.object(forKey: effortKey) as? Double).map { min(max($0, 0), 0.99) } ?? 0.7 } // medium by default
+        set { UserDefaults.standard.set(newValue, forKey: effortKey) }
+    }
+
+    /// The saved level with thinking on, 0 ("none") with it off, written as the template writes it.
+    static func effortBlock(thinkingEnabled: Bool) -> String {
+        let level = thinkingEnabled ? savedEffort : 0
+        return system + text + "Thinking effort level: " + (level == 0 ? "0" : "\(level)") + end
+    }
+
+    static func systemBlock(_ content: String) -> String { system + text + content + end }
+    static func userBlock(_ content: String) -> String { user + text + content + end }
+    /// An earlier reply's answer (its thinking is not fed back).
+    static func modelBlock(_ answer: String) -> String { model + text + answer + end + endSampling }
+
+    /// A prompt for one user turn with an optional system prompt.
+    static func buildPrompt(prompt: String, systemPrompt: String?, thinkingEnabled: Bool) -> String {
+        let systemText = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (systemText.isEmpty ? "" : systemBlock(systemText))
+            + effortBlock(thinkingEnabled: thinkingEnabled)
+            + userBlock(prompt.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// A conversation without the thinking block, which `applyingEffort` adds from the current setting.
+    static func conversation(system: String?, history: [(isUser: Bool, text: String)], current: String) -> String {
+        let systemText = system?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var result = systemText.isEmpty ? "" : systemBlock(systemText)
+        for turn in history {
+            let content = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { continue }
+            result += turn.isUser ? userBlock(content) : modelBlock(content)
+        }
+        return result + userBlock(current.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Adds the thinking block before the first non-system block when a prompt has none.
+    static func applyingEffort(_ prompt: String, thinkingEnabled: Bool) -> String {
+        guard !prompt.contains("Thinking effort level:") else { return prompt }
+        let firstTurn = [user, model].compactMap { prompt.range(of: $0) }.min(by: { $0.lowerBound < $1.lowerBound })
+        guard let firstTurn else { return prompt + effortBlock(thinkingEnabled: thinkingEnabled) }
+        var result = prompt
+        result.insert(contentsOf: effortBlock(thinkingEnabled: thinkingEnabled), at: firstTurn.lowerBound)
+        return result
+    }
+
+    /// An image is its own user block (mtmd opens the image block), placed before the newest user text.
+    static func insertingImageMarker(_ marker: String, into prompt: String) -> String {
+        let block = user + marker + end
+        guard let range = prompt.range(of: user + text, options: .backwards) else { return prompt + block }
+        var result = prompt
+        result.insert(contentsOf: block, at: range.lowerBound)
+        return result
+    }
+
+    /// Cumulative output as the app's text: thinking blocks between the sentinels, and the text blocks as the answer.
+    /// Thinking is shown at every effort level: at effort 0 ("thinking off") the model still writes a short thought,
+    /// and it is shown rather than hidden.
+    static func normalizeOutput(_ raw: String, thinkingEnabled: Bool, open: String, close: String) -> String {
+        var answer = ""
+        var thought = ""
+        var thinkingOpen = false
+        var rest = Substring(raw.replacingOccurrences(of: endSampling, with: ""))
+        while !rest.isEmpty {
+            let body = rest.drop(while: { $0.isWhitespace })
+            var blockBody = body
+            if blockBody.hasPrefix(model) { blockBody = blockBody.dropFirst(model.count) }
+            let isThought: Bool
+            if blockBody.hasPrefix(think) {
+                isThought = true
+                blockBody = blockBody.dropFirst(think.count)
+            } else if blockBody.hasPrefix(text) {
+                isThought = false
+                blockBody = blockBody.dropFirst(text.count)
+            } else if blockBody.isEmpty || (blockBody.hasPrefix("<|") && !blockBody.contains("|>")) {
+                break // A block token may still be arriving.
+            } else {
+                isThought = false // Text written without a block, or a tool call: passed on as it is.
+            }
+            let closeRange = [end, model].compactMap { blockBody.range(of: $0) }.min(by: { $0.lowerBound < $1.lowerBound })
+            var content = closeRange.map { String(blockBody[..<$0.lowerBound]) } ?? String(blockBody)
+            if closeRange == nil, let partial = content.range(of: "<|", options: .backwards),
+               !content[partial.lowerBound...].contains("|>") {
+                content = String(content[..<partial.lowerBound])
+            }
+            if isThought {
+                thought += content
+                thinkingOpen = closeRange == nil
+            } else {
+                answer += content
+            }
+            guard let closeRange else { break }
+            rest = blockBody[closeRange.lowerBound...]
+            if rest.hasPrefix(end) { rest = rest.dropFirst(end.count) }
+        }
+        let visibleThought = thought.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !visibleThought.isEmpty else { return answer }
+        return open + visibleThought + (thinkingOpen ? "" : close + answer)
     }
 }

@@ -651,6 +651,8 @@
 "backend_npu" = "NPU (Hexagon)";
 "gpu_layers_label" = "GPU-lag:%1$d";
 "gpu_layers_hint" = "Lag overført til GPU/NPU. 0 = kun CPU, 999 = alle lag";
+"flash_streaming_title" = "Flash-streaming";
+"flash_streaming_hint" = "Hjælper med at indlæse MoE-modeller, der er større end RAM.";
 "thinking_toggle_label" = "Aktiver Thinking";
 "gpu_not_supported" = "GPU understøttes ikke af denne model";
 "load_model" = "Indlæs model";
@@ -908,11 +910,11 @@
 "hf_token_title" = "Hugging Face-token";
 "hf_token_subtitle" = "Personligt adgangstoken til download af modeller";
 "hf_token_dialog_title" = "Hugging Face-adgangstoken";
-"hf_token_explanation" = "Hvis standardtokenet mislykkes, rammer grænser eller ved download af modeller med godkendt licens, skal du indtaste dit personlige læsetoken fra huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Valgfrit. Indtast din personlige læsetoken fra huggingface.co/settings/tokens, hvis downloads rammer en hastighedsgrænse, eller en model kræver, at du accepterer en licens.";
 "hf_token_placeholder" = "Indtast personligt token (hf_...)";
-"hf_token_using_default" = "Bruger standardtoken";
+"hf_token_using_default" = "Ingen token angivet";
 "hf_token_custom_active" = "Brugerdefineret token aktivt";
-"hf_token_clear" = "Nulstil til standard";
+"hf_token_clear" = "Fjern token";
 
 /* Edit Prompt Template */
 "edit" = "Rediger";
@@ -1004,3 +1006,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors eller Draw Things .ckpt. Encodere/VAE: kompatible Draw Things .ckpt-filer. Embeddings: SafeTensors. Vælg først den matchende model.";
 "image_extras_android_help" = "LoRA, CLIP-skip og egne encodere kræver en importeret GGUF/SafeTensors-model. QNN/MNN-vægte er faste. LoRA/embeddings: SafeTensors.";
 "image_extras_import_location" = "Importér checkpoints, LoRA'er, encodere og promptlister under %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Matchgrænse";
+"rag_threshold_subtitle" = "Hvor tæt hukommelse og dokumenter skal matche din besked for at blive brugt. Lavere finder mere, højere er strengere.";
+"rag_threshold_reset" = "Nulstil til standard";
+"rag_threshold_similarity_alone" = "Lighed, der matcher alene";
+"rag_threshold_similarity_with_overlap" = "Lighed, når ordene også overlapper";
+"rag_threshold_overlap" = "Krævet ordoverlap";
+"thinking_level" = "Tænkeniveau";
+"thinking_level_off" = "Fra";
+"thinking_level_none" = "Ingen";
+"thinking_level_minimal" = "Minimal";
+"thinking_level_low" = "Lav";
+"thinking_level_medium" = "Middel";
+"thinking_level_high" = "Høj";
+"thinking_level_max" = "Maks";
+
+// Text to Speech
+"feature_text_to_speech" = "Tekst til tale";
+"feature_text_to_speech_desc" = "Få enhver tekst læst højt med enhedens stemmer";
+"tts_input_hint" = "Indtast eller indsæt tekst her...";
+"tts_speak_button" = "Læs højt";
+"tts_stop_button" = "Stop oplæsning";
+"tts_paste_button" = "Indsæt tekst";
+"tts_clear_button" = "Ryd";
+"tts_word_count" = "%d ord";

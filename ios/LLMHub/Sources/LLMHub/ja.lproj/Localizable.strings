@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "保存してチャット";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "ストレージからのストリーミング";
+"flash_streaming_hint" = "RAMより大きいMoEモデルを読み込めるようにします。";
 "premium_title" = "LLM Hub プレミアム ライフタイム";
 "premium_subtitle" = "フル機能を解除する";
 "premium_feature_vibe_coder" = "VibeCoder – AIコードジェネレーター";
@@ -901,11 +903,11 @@
 "hf_token_title" = "Hugging Face トークン";
 "hf_token_subtitle" = "モデルダウンロード用の個人用アクセストークン";
 "hf_token_dialog_title" = "Hugging Face アクセストークン";
-"hf_token_explanation" = "デフォルトのトークンで失敗した場合や利用制限に達した際、またライセンス同意が必要な保護されたモデルをダウンロードするには、huggingface.co/settings/tokens で取得した個人用リードトークンを入力してください。";
+"hf_token_explanation" = "任意です。ダウンロードがレート制限にかかった場合や、ライセンスへの同意が必要なモデルでは、huggingface.co/settings/tokens で取得した個人用の読み取りトークンを入力してください。";
 "hf_token_placeholder" = "個人用トークンを入力 (hf_...)";
-"hf_token_using_default" = "デフォルトトークンを使用中";
+"hf_token_using_default" = "トークン未設定";
 "hf_token_custom_active" = "カスタムトークン有効";
-"hf_token_clear" = "デフォルトに戻す";
+"hf_token_clear" = "トークンを削除";
 
 /* Edit Prompt Template */
 "edit" = "編集";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA：SafeTensorsまたはDraw Thingsの.ckpt。エンコーダー・VAE：対応するDraw Thingsの.ckpt。埋め込み：SafeTensors。先に対応するモデルを選択してください。";
 "image_extras_android_help" = "LoRA、CLIPスキップ、エンコーダーの変更には、GGUF/SafeTensorsチェックポイントのインポートが必要です。QNN/MNNの重みは固定です。LoRA・埋め込み：SafeTensors。";
 "image_extras_import_location" = "チェックポイント、LoRA、エンコーダー、プロンプトリストは %1$@ → %2$@ からインポートします。";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "一致のしきい値";
+"rag_threshold_subtitle" = "メモリーとドキュメントが使われるために、メッセージとどれだけ一致する必要があるかを決めます。低いほど多く見つかり、高いほど厳しくなります。";
+"rag_threshold_reset" = "デフォルトに戻す";
+"rag_threshold_similarity_alone" = "単独で一致とみなす類似度";
+"rag_threshold_similarity_with_overlap" = "単語も重なる場合の類似度";
+"rag_threshold_overlap" = "必要な単語の重なり";
+"thinking_level" = "思考レベル";
+"thinking_level_off" = "オフ";
+"thinking_level_none" = "なし";
+"thinking_level_minimal" = "最小";
+"thinking_level_low" = "低";
+"thinking_level_medium" = "中";
+"thinking_level_high" = "高";
+"thinking_level_max" = "最大";
+
+// Text to Speech
+"feature_text_to_speech" = "テキスト読み上げ";
+"feature_text_to_speech_desc" = "デバイスの音声で好きなテキストを読み上げます";
+"tts_input_hint" = "ここにテキストを入力または貼り付け...";
+"tts_speak_button" = "読み上げる";
+"tts_stop_button" = "読み上げ停止";
+"tts_paste_button" = "テキストを貼り付け";
+"tts_clear_button" = "消去";
+"tts_word_count" = "%d 語";

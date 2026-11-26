@@ -392,6 +392,100 @@ fun SettingsScreen(
                         }
                     }
 
+                    // RAG matching thresholds (memory and documents in chats): one slider per value, per embedding model
+                    if (embeddingEnabled && !selectedEmbeddingModel.isNullOrBlank()) {
+                        val thresholdContext = LocalContext.current
+                        val isGemmaEmbedding = com.llmhub.llmhub.embedding.RagMatchThreshold.isEmbeddingGemma(selectedEmbeddingModel)
+                        val thresholdParams = com.llmhub.llmhub.embedding.RagMatchThreshold.paramsFor(isGemmaEmbedding)
+                        var thresholdValues by remember(isGemmaEmbedding) {
+                            mutableStateOf(thresholdParams.associateWith {
+                                com.llmhub.llmhub.embedding.RagMatchThreshold.get(thresholdContext, it).toFloat()
+                            })
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.Tune,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(16.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.rag_threshold_title),
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.rag_threshold_subtitle),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            thresholdParams.forEach { param ->
+                                val isOverlap = param.kind == com.llmhub.llmhub.embedding.RagMatchThreshold.Kind.OVERLAP
+                                val label = stringResource(
+                                    when (param) {
+                                        com.llmhub.llmhub.embedding.RagMatchThreshold.Param.GEMMA_SIMILARITY -> R.string.rag_threshold_similarity_alone
+                                        com.llmhub.llmhub.embedding.RagMatchThreshold.Param.GEMMA_SIMILARITY_WITH_OVERLAP,
+                                        com.llmhub.llmhub.embedding.RagMatchThreshold.Param.GECKO_SIMILARITY_WITH_OVERLAP -> R.string.rag_threshold_similarity_with_overlap
+                                        com.llmhub.llmhub.embedding.RagMatchThreshold.Param.GEMMA_OVERLAP,
+                                        com.llmhub.llmhub.embedding.RagMatchThreshold.Param.GECKO_OVERLAP -> R.string.rag_threshold_overlap
+                                        com.llmhub.llmhub.embedding.RagMatchThreshold.Param.GECKO_HIGH_SIMILARITY -> R.string.rag_threshold_high_similarity
+                                        com.llmhub.llmhub.embedding.RagMatchThreshold.Param.GECKO_HIGH_OVERLAP -> R.string.rag_threshold_high_overlap
+                                    }
+                                )
+                                val value = thresholdValues[param] ?: param.default.toFloat()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 40.dp, top = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = String.format(java.util.Locale.US, if (isOverlap) "%.3f" else "%.2f", value),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Slider(
+                                    value = value,
+                                    onValueChange = {
+                                        val step = if (isOverlap) 1000f else 100f
+                                        thresholdValues = thresholdValues + (param to kotlin.math.round(it * step) / step)
+                                    },
+                                    onValueChangeFinished = {
+                                        com.llmhub.llmhub.embedding.RagMatchThreshold.set(thresholdContext, param, thresholdValues[param] ?: value)
+                                    },
+                                    valueRange = param.min..param.max,
+                                    modifier = Modifier.padding(start = 40.dp)
+                                )
+                            }
+                            // Always shown so the defaults can be restored at any time
+                            TextButton(
+                                onClick = {
+                                    com.llmhub.llmhub.embedding.RagMatchThreshold.reset(thresholdContext, isGemmaEmbedding)
+                                    thresholdValues = thresholdParams.associateWith { it.default.toFloat() }
+                                },
+                                modifier = Modifier.padding(start = 28.dp)
+                            ) {
+                                Text(stringResource(R.string.rag_threshold_reset))
+                            }
+                        }
+                    }
+
                     // Memory manager: allow paste/upload when memory is enabled
                     var showMemoryDialog by remember { mutableStateOf(false) }
                     if (memoryEnabled) {

@@ -7,10 +7,14 @@ import android.util.Log
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import com.llmhub.llmhub.R
 import com.llmhub.llmhub.data.DeviceInfo
+import com.llmhub.llmhub.data.GgufLayerLimits
 import com.llmhub.llmhub.data.LLMModel
+import com.llmhub.llmhub.data.isGemma4GgufThinking
+import com.llmhub.llmhub.data.isInkling2
 import com.llmhub.llmhub.data.effectiveContextWindow
 import com.llmhub.llmhub.data.isOtherCatalogModelsProjector
 import com.llmhub.llmhub.data.localFileName
+import com.llmhub.llmhub.data.ModelPreferences
 import com.llmhub.llmhub.data.ThemePreferences
 import com.llmhub.llmhub.websearch.DuckDuckGoSearchService
 import com.llmhub.llmhub.websearch.SearchIntentDetector
@@ -84,7 +88,7 @@ internal object LlamaCppNative : LlamaCppRuntime {
     external override fun nativeModelEpoch(): Int
 }
 
-/** Official b12477 Snapdragon OpenCL/Hexagon runtime, loaded only for GPU/NPU selection. */
+/** Official b12631 Snapdragon OpenCL/Hexagon runtime, loaded only for GPU/NPU selection. */
 internal object LlamaCppSnapdragonNative : LlamaCppRuntime {
     init { System.loadLibrary("llmhub_llama_snapdragon") }
 
@@ -120,15 +124,84 @@ internal object LlamaCppVulkanNative : LlamaCppRuntime {
     external override fun nativeModelEpoch(): Int
 }
 
+/**
+ * Flash streaming for MoE GGUF models (BigMoeOnEdge's engine on the same llama.cpp, llama_stream_jni.cpp). The routed
+ * experts stay in the file and are read from storage as tokens need them, into a cache sized from the free RAM (at most
+ * 30% of the device's RAM), so a model larger than the phone's memory runs. Decode on the CPU; with the GPU selected
+ * (Vulkan), the prompt is read on it.
+ */
+internal object LlamaCppStreamNative : LlamaCppRuntime {
+    init { System.loadLibrary("llmhub_llama_stream") }
+
+    private external fun nativeInitStream(libraryDir: String, htpDir: String?): Int
+    override fun nativeInit(libraryDir: String, htpDir: String?): Int {
+        // Registers the CPU backend variant in the ggml both runtimes share.
+        val result = LlamaCppNative.nativeInit(libraryDir, null)
+        return if (result == 0) nativeInitStream(libraryDir, null) else result
+    }
+    external override fun nativeLoadModel(modelPath: String, mmprojPath: String?, contextSize: Int, threadCount: Int, deviceName: String?, gpuLayers: Int, flashAttention: Int): Int
+    external override fun nativeSupportsVision(): Boolean
+    external override fun nativeMediaMarker(): String
+    external override fun nativeFormatChat(roles: Array<String>, contents: Array<String>): String?
+    external override fun nativeStartCompletion(formattedPrompt: String, imagePaths: Array<String>, maxTokens: Int, temperature: Float, topK: Int, topP: Float, grammar: String?): Int
+    external override fun nativeNextToken(): String?
+    external override fun nativeStop()
+    external override fun nativeReset()
+    external override fun nativeUnload()
+    external override fun nativeDecodeSpeed(): Double
+    external override fun nativeModelEpoch(): Int
+}
+
+/**
+ * Flash streaming on the official Snapdragon release libraries: the prompt is read on the Hexagon NPU ("HTP0"), decode
+ * stays on the CPU. Same JNI as [LlamaCppStreamNative] (llama_stream_jni.cpp built with LLMHUB_SNAPDRAGON).
+ */
+internal object LlamaCppStreamSnapdragonNative : LlamaCppRuntime {
+    init { System.loadLibrary("llmhub_llama_stream_snapdragon") }
+
+    private external fun nativeInitStream(libraryDir: String, htpDir: String?): Int
+    override fun nativeInit(libraryDir: String, htpDir: String?): Int = nativeInitStream(libraryDir, htpDir)
+    external override fun nativeLoadModel(modelPath: String, mmprojPath: String?, contextSize: Int, threadCount: Int, deviceName: String?, gpuLayers: Int, flashAttention: Int): Int
+    external override fun nativeSupportsVision(): Boolean
+    external override fun nativeMediaMarker(): String
+    external override fun nativeFormatChat(roles: Array<String>, contents: Array<String>): String?
+    external override fun nativeStartCompletion(formattedPrompt: String, imagePaths: Array<String>, maxTokens: Int, temperature: Float, topK: Int, topP: Float, grammar: String?): Int
+    external override fun nativeNextToken(): String?
+    external override fun nativeStop()
+    external override fun nativeReset()
+    external override fun nativeUnload()
+    external override fun nativeDecodeSpeed(): Double
+    external override fun nativeModelEpoch(): Int
+}
+
 /** GGUF text/vision inference with shared chat, search, and RAG behavior across devices. */
 private enum class LlamaHarmonyState { BEFORE_HEADER, IN_ANALYSIS, IN_TRANSITION, IN_FINAL }
 private enum class LlamaMuseState { BEFORE_HEADER, IN_REASONING, IN_TRANSITION, IN_FINAL }
+private enum class LlamaGemma4State { BEFORE_CHANNEL, IN_THOUGHT, IN_ANSWER }
 
 class LlamaCppInferenceService(private val context: Context) : InferenceService {
     companion object {
         private const val TAG = "LlamaCppFallback"
         private const val DEFAULT_MAX_TOKENS = 1024
+        /** nativeStartCompletion result when a stop arrived during prompt evaluation (llama_cpp_jni.cpp). */
+        private const val STOPPED_DURING_PROMPT = 11
         private const val MAX_IMAGE_DIMENSION = 300
+        private const val SYSTEM_PLACEHOLDER = "{{SYSTEM}}"
+        private const val USER_PLACEHOLDER = "{{USER}}"
+        private const val ASSISTANT_PLACEHOLDER = "{{ASSISTANT}}"
+        private const val FLASH_STREAMING = "FlashStreaming"
+        private const val FLASH_STREAMING_NPU = "FlashStreamingNpu"
+        private const val FLASH_STREAMING_VULKAN = "FlashStreamingVulkan"
+
+        /** The accelerator a flash-streaming attempt uses, by the device name llama.cpp registers. */
+        private fun flashStreamingDevice(attempt: String?): String? = when (attempt) {
+            FLASH_STREAMING_NPU -> "HTP0"
+            FLASH_STREAMING_VULKAN -> "Vulkan0"
+            else -> null
+        }
+        private const val GEMMA4_CHANNEL_OPEN = "<|channel>"
+        private const val GEMMA4_CHANNEL_CLOSE = "<channel|>"
+        private const val GEMMA4_THOUGHT_LABEL = "thought\n"
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -152,7 +225,8 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     private fun ownsNativeModel(): Boolean =
         nativeInitialized && currentModel != null && runtime.nativeModelEpoch() == loadedEpoch
     private var contextSize = 4096
-    private var lastDecodeSpeed: Double? = null
+    @Volatile private var lastDecodeSpeed: Double? = null
+    @Volatile private var lastGeneratedTokens: Int? = null
     private var visionDisabled = true
     private var audioDisabled = true
     private val chatSessions = mutableMapOf<String, MutableList<VlmPromptTurn>>()
@@ -162,6 +236,13 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     private var harmonyState = LlamaHarmonyState.BEFORE_HEADER
     private val museBuffer = StringBuilder()
     private var museState = LlamaMuseState.BEFORE_HEADER
+    private val gemma4Buffer = StringBuilder()
+    private var gemma4State = LlamaGemma4State.BEFORE_CHANNEL
+    private var gemma4ThinkingEnabled = true
+    private var gemma4ThinkingOpened = false
+    private val inklingParser = InklingOutputParser(sentinelThink, sentinelEndThink)
+    /** The model's thinking level (ThinkingLevels), read before each prompt is built. */
+    private var thinkingEffort = com.llmhub.llmhub.data.INKLING_DEFAULT_EFFORT
     private var sentInitialThinkingSentinel = false
 
     private var overrideMaxTokens: Int? = null
@@ -173,7 +254,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     private var overrideEnableThinking: Boolean? = null
 
     private fun prepareHtpLibraries(): String {
-        val directory = File(context.filesDir, "llama_htp_b12477")
+        val directory = File(context.filesDir, "llama_htp_b12631")
         // Skels staged for an older llama.cpp release are unused after an upgrade.
         context.filesDir.listFiles { file -> file.isDirectory && file.name.startsWith("llama_htp_") && file != directory }
             ?.forEach { it.deleteRecursively() }
@@ -206,7 +287,9 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     ): Boolean = withContext(dispatcher) {
         try {
             val useVulkan = ThemePreferences(context).ggufUseVulkan.first()
-            val wantsNpu = !deviceId.isNullOrBlank() &&
+            // Inkling 2 has no NPU path: its prompt graph on the Hexagon NPU outgrows a 12 GB phone, and with that cut
+            // down the NPU computes it wrong. A choice saved before the option was hidden loads like the GPU one.
+            val wantsNpu = !deviceId.isNullOrBlank() && !model.isInkling2() &&
                 (deviceId.startsWith("dev", true) || deviceId.startsWith("htp", true))
             val accelerator = when {
                 preferredBackend != LlmInference.Backend.GPU -> null
@@ -249,20 +332,50 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             if (model.supportsVision && !disableVision && mmprojFile == null) {
                 Log.w(TAG, "Vision projector not found for '${model.name}'; loading text-only")
             }
+            // MoE models stream their experts from storage unless the user turned it off for this model.
+            val flashStreaming = GgufLayerLimits.isMoe(context, model) &&
+                (ModelPreferences(context).getModelConfig(model.name)?.flashStreaming ?: true)
             // Retry only accelerator load failures, using the same model and settings on CPU.
-            val attempts: List<String?> = if (accelerator == null) listOf(null) else listOf(accelerator, null)
+            val attempts: List<String?> = when {
+                // GPU or NPU selected: the prompt on it, decode on the CPU (no layers setting), retried with CPU
+                // streaming if the device cannot open, like any accelerator load. Adreno OpenCL cannot take the
+                // prompt: its split Q4_0 layout cannot hold one streamed expert at a time, so it streams on the CPU.
+                flashStreaming && accelerator == "HTP0" -> listOf(FLASH_STREAMING_NPU, FLASH_STREAMING)
+                flashStreaming && accelerator == "Vulkan0" -> listOf(FLASH_STREAMING_VULKAN, FLASH_STREAMING)
+                flashStreaming -> listOf(FLASH_STREAMING)
+                accelerator == null -> listOf(null)
+                else -> listOf(accelerator, null)
+            }
             for (attemptAccelerator in attempts) {
                 currentCoroutineContext().ensureActive()
-                val attemptName = attemptAccelerator ?: "CPU"
+                val attemptName = when (attemptAccelerator) {
+                    null -> "CPU"
+                    FLASH_STREAMING -> "CPU flash streaming"
+                    FLASH_STREAMING_NPU -> "NPU flash streaming"
+                    FLASH_STREAMING_VULKAN -> "Vulkan flash streaming"
+                    else -> attemptAccelerator
+                }
+                val onCpu = attemptAccelerator == null || attemptAccelerator == FLASH_STREAMING
                 var attemptInitialized = false
                 try {
                     runtime = when (attemptAccelerator) {
                         null -> LlamaCppNative
+                        FLASH_STREAMING -> LlamaCppStreamNative
+                        FLASH_STREAMING_NPU -> LlamaCppStreamSnapdragonNative
+                        FLASH_STREAMING_VULKAN -> LlamaCppStreamNative
                         "Vulkan0" -> LlamaCppVulkanNative
                         else -> LlamaCppSnapdragonNative
                     }
                     nativeInitialized = false
-                    val htpDir = if (attemptAccelerator == "HTP0" || attemptAccelerator == "GPUOpenCL") prepareHtpLibraries() else null
+                    val htpDir = if (attemptAccelerator == "HTP0" || attemptAccelerator == "GPUOpenCL" ||
+                        attemptAccelerator == FLASH_STREAMING_NPU) prepareHtpLibraries() else null
+                    // The streaming runtime shares the source build's ggml: the Vulkan runtime's init registers the CPU
+                    // variant and the Vulkan backend in it.
+                    if (attemptAccelerator == FLASH_STREAMING_VULKAN) {
+                        check(LlamaCppVulkanNative.nativeInit(context.applicationInfo.nativeLibraryDir, null) == 0) {
+                            "Vulkan initialization failed on $attemptName"
+                        }
+                    }
                     check(runtime.nativeInit(context.applicationInfo.nativeLibraryDir, htpDir) == 0) {
                         "llama.cpp initialization failed on $attemptName"
                     }
@@ -271,7 +384,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                     Log.i(
                         TAG,
                         "Loading '${model.name}' with llama.cpp $attemptName: context=$contextSize " +
-                            "threads=$threads layers=${if (attemptAccelerator == null) 0 else overrideGpuLayers ?: 999} " +
+                            "threads=$threads layers=${if (onCpu) 0 else overrideGpuLayers ?: 999} " +
                             "mmproj=${mmprojFile?.name ?: "none"}",
                     )
                     val result = runtime.nativeLoadModel(
@@ -279,21 +392,26 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                         mmprojFile?.absolutePath,
                         contextSize,
                         threads,
-                        attemptAccelerator,
-                        if (attemptAccelerator == null) 0 else overrideGpuLayers ?: 999,
+                        when {
+                            onCpu -> null
+                            else -> flashStreamingDevice(attemptAccelerator) ?: attemptAccelerator
+                        },
+                        // Flash streaming: 0 layers, the prompt on the accelerator and decode on the CPU.
+                        if (onCpu || flashStreamingDevice(attemptAccelerator) != null) 0 else overrideGpuLayers ?: 999,
                         flashAttention,
                     )
                     check(result == 0) { "llama.cpp model load failed on $attemptName with code $result" }
 
                     currentModel = model
                     loadedEpoch = runtime.nativeModelEpoch()
-                    loadedBackend = if (attemptAccelerator == null) LlmInference.Backend.CPU else LlmInference.Backend.GPU
-                    loadedDeviceId = if (attemptAccelerator == null) null else deviceId
+                    loadedBackend = if (onCpu) LlmInference.Backend.CPU else LlmInference.Backend.GPU
+                    loadedDeviceId = if (onCpu) null else deviceId
                     loadedRuntimeName = attemptName
                     chatSessions.clear()
                     visionDisabled = disableVision || !model.supportsVision || !runtime.nativeSupportsVision()
                     audioDisabled = true
                     lastDecodeSpeed = null
+                    lastGeneratedTokens = null
                     Log.i(TAG, "Loaded '${model.name}' using llama.cpp $attemptName")
                     return@withContext true
                 } catch (cancelled: CancellationException) {
@@ -310,7 +428,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                         }
                     }
                     nativeInitialized = false
-                    if (attemptAccelerator != null) Log.w(TAG, "Retrying '${model.name}' on CPU")
+                    if (!onCpu) Log.w(TAG, "Retrying '${model.name}' on CPU")
                 }
             }
             false
@@ -328,7 +446,23 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         }
     }
 
-    override suspend fun unloadModel() = withContext(dispatcher) {
+    /**
+     * Stops a reply still running on this service's model before anything else happens. Generation
+     * holds [dispatcher] until it returns, so a stop queued behind it (inside nativeUnload/nativeReset)
+     * only landed after the whole reply: leaving or switching chats waited on it (ANRs in 4.6.7/4.6.8).
+     * Sent from an IO thread: the plain runtime's stop is a lock-free flag, the streaming runtime's
+     * joins its worker. Only for our own model, so another service's reply on the shared slot runs on.
+     */
+    private suspend fun stopRunningGeneration() {
+        if (ownsNativeModel()) withContext(Dispatchers.IO) { runtime.nativeStop() }
+    }
+
+    override suspend fun unloadModel() {
+        stopRunningGeneration()
+        withContext(dispatcher) { unloadOnDispatcher() }
+    }
+
+    private fun unloadOnDispatcher() {
         // Never free a model another service loaded into the shared native slot.
         if (ownsNativeModel()) runtime.nativeUnload()
         currentModel = null
@@ -336,6 +470,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         loadedDeviceId = null
         loadedRuntimeName = null
         lastDecodeSpeed = null
+        lastGeneratedTokens = null
         chatSessions.clear()
     }
 
@@ -468,6 +603,9 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             sessionPrompt
         }
         val thinkingEnabled = overrideEnableThinking ?: true
+        com.llmhub.llmhub.data.ThinkingLevels.forModel(model)?.let { levels ->
+            thinkingEffort = levels.resolve(ModelPreferences(context).getModelConfig(model.name)?.thinkingEffort)
+        }
         val formattedPrompt = formatPromptLikeGeniex(promptWithMedia, model, thinkingEnabled)
         resetTextOutputBehavior(model, thinkingEnabled)
 
@@ -482,6 +620,8 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             "Generation config: maxTokens=$maxTokens context=$contextSize " +
                 "temperature=$temperature topK=$topK topP=$topP",
         )
+        lastDecodeSpeed = null
+        lastGeneratedTokens = null
         val startResult = runtime.nativeStartCompletion(
             formattedPrompt,
             imagePaths.toTypedArray(),
@@ -491,12 +631,26 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             topP,
             outputGrammar,
         )
+        if (startResult == STOPPED_DURING_PROMPT) {
+            // Stopped while reading the prompt (Stop, chat switch, leaving the feature): no reply, no error.
+            Log.i(TAG, "Generation stopped during prompt evaluation")
+            return@flow
+        }
         check(startResult == 0) { "llama.cpp prompt evaluation failed with code $startResult" }
 
         try {
             val assistantResponse = StringBuilder()
+            // Each non-null nativeNextToken() is one decoded token (an empty string is a token whose
+            // UTF-8 is still incomplete). Timed from the end of prompt reading, like llama.cpp's own
+            // eval timing, and updated per token so a stopped reply keeps real numbers.
+            val decodeStartNanos = System.nanoTime()
+            var decodedTokens = 0
             while (true) {
                 val token = runtime.nativeNextToken() ?: break
+                decodedTokens++
+                val elapsedNanos = System.nanoTime() - decodeStartNanos
+                lastGeneratedTokens = decodedTokens
+                if (elapsedNanos > 0) lastDecodeSpeed = decodedTokens * 1_000_000_000.0 / elapsedNanos
                 if (token.isNotEmpty()) {
                     filterTextOutputToken(token, model, thinkingEnabled)
                         .forEach {
@@ -510,8 +664,11 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                 emit(it)
             }
             rememberAssistantResponse(chatId, assistantResponse.toString())
-            lastDecodeSpeed = runtime.nativeDecodeSpeed().takeIf { it > 0.0 }
-            Log.i(TAG, "llama.cpp ${loadedRuntimeName ?: "unknown"} generation completed at ${lastDecodeSpeed ?: 0.0} tok/s")
+            Log.i(
+                TAG,
+                "llama.cpp ${loadedRuntimeName ?: "unknown"} generation completed: $decodedTokens tokens at " +
+                    "${lastDecodeSpeed ?: 0.0} tok/s (native ${runtime.nativeDecodeSpeed()} tok/s)",
+            )
         } catch (cancelled: CancellationException) {
             runtime.nativeStop()
             throw cancelled
@@ -520,10 +677,12 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         }
     }.flowOn(dispatcher)
 
-    override suspend fun resetChatSession(chatId: String) = withContext(dispatcher) {
-        if (nativeInitialized) runtime.nativeReset()
-        chatSessions.remove(chatId)
-        Unit
+    override suspend fun resetChatSession(chatId: String) {
+        stopRunningGeneration()
+        withContext(dispatcher) {
+            if (nativeInitialized) runtime.nativeReset()
+            chatSessions.remove(chatId)
+        }
     }
 
     override suspend fun onCleared() {
@@ -534,6 +693,11 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     override fun getCurrentlyLoadedModel(): LLMModel? = currentModel?.takeIf { ownsNativeModel() }
     override fun getCurrentlyLoadedBackend(): LlmInference.Backend? = loadedBackend
     fun getCurrentlyLoadedDeviceId(): String? = loadedDeviceId
+    internal fun isFlashStreamingLoaded(): Boolean =
+        currentModel != null && (runtime === LlamaCppStreamNative || runtime === LlamaCppStreamSnapdragonNative)
+    internal fun isFlashStreamingNpuLoaded(): Boolean = currentModel != null && loadedRuntimeName == "NPU flash streaming"
+    /** The loaded runtime's name, e.g. "OpenCL flash streaming"; null when nothing is loaded. */
+    internal fun activeRuntimeName(): String? = if (currentModel != null) loadedRuntimeName else null
     override fun getMemoryWarningForImages(images: List<Bitmap>): String? = null
     override fun wasSessionRecentlyReset(chatId: String): Boolean = false
     override fun setGenerationParameters(
@@ -562,6 +726,8 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     override fun isNpuBackendEnabled(): Boolean =
         loadedBackend == LlmInference.Backend.GPU && !loadedDeviceId.isNullOrBlank()
     override fun getLastDecodeSpeedTokPerSec(): Double? = lastDecodeSpeed
+
+    override fun getLastGeneratedTokenCount(): Int? = lastGeneratedTokens
     override fun getLoadedContextSize(): Int = contextSize
     override fun getEffectiveMaxTokens(model: LLMModel): Int =
         overrideMaxTokens ?: DEFAULT_MAX_TOKENS
@@ -645,6 +811,11 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         harmonyState = if (!thinkingEnabled && harmony) LlamaHarmonyState.IN_FINAL else LlamaHarmonyState.BEFORE_HEADER
         museBuffer.clear()
         museState = if (!thinkingEnabled && muse) LlamaMuseState.IN_FINAL else LlamaMuseState.BEFORE_HEADER
+        gemma4Buffer.clear()
+        gemma4State = LlamaGemma4State.BEFORE_CHANNEL
+        gemma4ThinkingEnabled = thinkingEnabled
+        gemma4ThinkingOpened = false
+        inklingParser.reset(thinkingEnabled)
     }
 
     private fun filterTextOutputToken(
@@ -661,6 +832,8 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             model.name.contains("LFM-2.5 2.6B", true)) && !model.name.contains("muse", true)) ||
             ((isGranite42 || isLfm3Model(model)) && thinkingEnabled))
         when {
+            model.isGemma4GgufThinking() -> emitGemma4(text, output::add)
+            model.isInkling2() -> inklingParser.accept(text, output::add)
             isMuseModel(model) -> emitMuse(text, thinkingEnabled, output::add)
             isHarmonyModel(model) -> emitHarmony(text, output::add)
             thinking -> {
@@ -691,6 +864,24 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     private fun finishTextOutput(model: LLMModel): List<String> {
         val output = mutableListOf<String>()
         sentInitialThinkingSentinel = false
+        if (model.isInkling2()) inklingParser.finish(output::add)
+        if (model.isGemma4GgufThinking()) {
+            val remaining = gemma4Buffer.toString()
+            when (gemma4State) {
+                LlamaGemma4State.IN_THOUGHT -> {
+                    if (gemma4ThinkingEnabled) sendGemma4Thought(remaining, output::add)
+                    if (gemma4ThinkingOpened) output += sentinelEndThink
+                }
+                // A reply that stopped inside "<|channel>thought" never reached its answer.
+                LlamaGemma4State.BEFORE_CHANNEL -> if (!remaining.trimStart().startsWith(GEMMA4_CHANNEL_OPEN)) {
+                    if (remaining.isNotEmpty()) output += remaining
+                }
+                LlamaGemma4State.IN_ANSWER -> if (remaining.isNotEmpty()) output += remaining
+            }
+            gemma4Buffer.clear()
+            gemma4State = LlamaGemma4State.BEFORE_CHANNEL
+            gemma4ThinkingOpened = false
+        }
         if (isMuseModel(model)) {
             if (museState == LlamaMuseState.IN_REASONING) {
                 var remaining = museBuffer.toString().replace("<|eot|>", "").replace("<|end_of_text|>", "")
@@ -710,6 +901,71 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             museState = LlamaMuseState.BEFORE_HEADER
         }
         return output
+    }
+
+    /**
+     * Gemma 4 writes its reasoning as "<|channel>thought\n...<channel|>" before the answer. Shown as the app's
+     * thinking block when thinking is on; dropped when it is off (the prompt asks for no thinking then, but a
+     * stray thought channel must still never reach the answer).
+     */
+    private fun emitGemma4(tokenText: String, send: (String) -> Unit) {
+        gemma4Buffer.append(tokenText)
+        when (gemma4State) {
+            LlamaGemma4State.BEFORE_CHANNEL -> {
+                val value = gemma4Buffer.toString()
+                val leading = value.trimStart()
+                val open = value.indexOf(GEMMA4_CHANNEL_OPEN)
+                if (open >= 0) {
+                    val afterOpen = value.substring(open + GEMMA4_CHANNEL_OPEN.length)
+                    // Wait for the channel name ("thought\n"), which may arrive in later tokens.
+                    if (afterOpen.length < GEMMA4_THOUGHT_LABEL.length && GEMMA4_THOUGHT_LABEL.startsWith(afterOpen)) return
+                    val before = value.substring(0, open)
+                    if (before.isNotBlank()) send(before)
+                    gemma4Buffer.clear().append(afterOpen.removePrefix("thought").removePrefix("\n"))
+                    gemma4State = LlamaGemma4State.IN_THOUGHT
+                    emitGemma4("", send)
+                } else if (leading.isEmpty() || GEMMA4_CHANNEL_OPEN.startsWith(leading)) {
+                    return
+                } else {
+                    gemma4State = LlamaGemma4State.IN_ANSWER
+                    emitGemma4("", send)
+                }
+            }
+            LlamaGemma4State.IN_THOUGHT -> {
+                val value = gemma4Buffer.toString()
+                val close = value.indexOf(GEMMA4_CHANNEL_CLOSE)
+                if (close >= 0) {
+                    if (gemma4ThinkingEnabled) sendGemma4Thought(value.substring(0, close), send)
+                    if (gemma4ThinkingOpened) send(sentinelEndThink)
+                    gemma4Buffer.clear().append(value.substring(close + GEMMA4_CHANNEL_CLOSE.length).trimStart('\n', '\r', ' '))
+                    gemma4State = LlamaGemma4State.IN_ANSWER
+                    if (gemma4Buffer.isNotEmpty()) emitGemma4("", send)
+                } else {
+                    val safeLength = (value.length - GEMMA4_CHANNEL_CLOSE.length).coerceAtLeast(0)
+                    if (safeLength > 0) {
+                        if (gemma4ThinkingEnabled) sendGemma4Thought(value.substring(0, safeLength), send)
+                        gemma4Buffer.delete(0, safeLength)
+                    }
+                }
+            }
+            LlamaGemma4State.IN_ANSWER -> if (gemma4Buffer.isNotEmpty()) {
+                send(gemma4Buffer.toString().replace("<turn|>", ""))
+                gemma4Buffer.clear()
+            }
+        }
+    }
+
+    /** Opens the thinking block on the first visible reasoning, so an empty thought channel shows nothing. */
+    private fun sendGemma4Thought(text: String, send: (String) -> Unit) {
+        if (!gemma4ThinkingOpened) {
+            val visible = text.trimStart()
+            if (visible.isEmpty()) return
+            gemma4ThinkingOpened = true
+            send(sentinelThink)
+            send(visible)
+        } else if (text.isNotEmpty()) {
+            send(text)
+        }
     }
 
     private fun emitHarmony(tokenText: String, send: (String) -> Unit) {
@@ -959,6 +1215,25 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         "to=user",
     ).map { text.indexOf(it) }.firstOrNull { it >= 0 } ?: -1
 
+    /**
+     * GPT-OSS's reasoning level. llama.cpp's built-in gpt-oss format writes each message as it is, with no system
+     * header, so the header the model's own template writes is added: "Reasoning: low / medium / high" (the template's
+     * default is medium). A system prompt becomes the developer message's instructions, as in that template.
+     */
+    private fun withHarmonyReasoning(formatted: String, effort: Float): String {
+        val date = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val header = "<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\n" +
+            "Knowledge cutoff: 2024-06\nCurrent date: $date\n\n" +
+            "Reasoning: ${com.llmhub.llmhub.data.ThinkingLevels.word(effort.coerceAtMost(com.llmhub.llmhub.data.ThinkingLevels.HIGH))}\n\n" +
+            "# Valid channels: analysis, commentary, final. Channel must be included for every message.<|end|>"
+        val body = if (formatted.startsWith("<|start|>system<|message|>")) {
+            "<|start|>developer<|message|># Instructions\n\n" + formatted.removePrefix("<|start|>system<|message|>")
+        } else {
+            formatted
+        }
+        return header + body
+    }
+
     private fun isHarmonyModel(model: LLMModel): Boolean =
         model.name.contains("gpt-oss", true) || model.name.contains("gpt_oss", true)
 
@@ -988,7 +1263,12 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         }
         val messages = parseMessagesLikeGeniex(cleanPrompt)
 
-        val isMuseGlimmer = model.name.contains("muse glimmer", ignoreCase = true) ||
+        // An imported model's own prompt template, set in the model download screen, replaces every built-in format.
+        model.promptTemplate?.takeIf { it.contains(USER_PLACEHOLDER) }?.let { template ->
+            return buildCustomTemplatePrompt(template, messages)
+        }
+
+        val isMuseGlimmer =model.name.contains("muse glimmer", ignoreCase = true) ||
             model.name.contains("muse-glimmer", ignoreCase = true)
         if (isMuseGlimmer) {
             return buildMuseGlimmerPrompt(messages, cleanPrompt, thinkingEnabled)
@@ -998,8 +1278,18 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             return buildGranite42Prompt(messages, cleanPrompt, thinkingEnabled)
         }
 
+        // llama.cpp's built-in template list has no Gemma 4 format, so it is written here like the file's template.
+        if (model.isGemma4GgufThinking()) {
+            return buildGemma4Prompt(messages, thinkingEnabled)
+        }
+
         if (isLfm3Model(model)) {
             return buildLfm3Prompt(messages, thinkingEnabled)
+        }
+
+        // llama.cpp's built-in template list has no Inkling format either.
+        if (model.isInkling2()) {
+            return InklingFormat.buildPrompt(messages, thinkingEnabled, runtime.nativeMediaMarker(), thinkingEffort, ::stripThinkingForHistory)
         }
 
         val formatted = runtime.nativeFormatChat(
@@ -1017,6 +1307,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             } else {
                 formatted
             }
+            if (isHarmonyModel) result = withHarmonyReasoning(result, if (thinkingEnabled) thinkingEffort else com.llmhub.llmhub.data.ThinkingLevels.LOW)
             if (!thinkingEnabled && isHarmonyModel) {
                 result = result.trimEnd() +
                     "<|channel|>analysis<|message|><|end|><|start|>assistant<|channel|>final<|message|>"
@@ -1076,6 +1367,56 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             }
         }
         sb.append("<|im_start|>assistant\n")
+        return sb.toString()
+    }
+
+    /**
+     * Writes the conversation with a user-typed template describing one exchange, e.g.
+     * `<|im_start|>user\n{{USER}}<|im_end|>\n<|im_start|>assistant\n{{ASSISTANT}}<|im_end|>\n`.
+     * Each finished exchange fills the whole template; the last user turn stops where {{ASSISTANT}} starts, so the
+     * model writes the reply. The system text fills {{SYSTEM}} in the first exchange, or opens the first user
+     * message when the template has no {{SYSTEM}}.
+     */
+    private fun buildCustomTemplatePrompt(template: String, messages: List<VlmPromptTurn>): String {
+        val system = messages.filter { it.role == "system" }.joinToString("\n\n") { it.text.trim() }.trim()
+        val hasSystemSlot = template.contains(SYSTEM_PLACEHOLDER)
+        val assistantAt = template.indexOf(ASSISTANT_PLACEHOLDER)
+        val openTurn = if (assistantAt >= 0) template.substring(0, assistantAt) else template
+
+        val sb = StringBuilder()
+        var first = true
+        var pendingUser: String? = null
+
+        fun fill(part: String, user: String, assistant: String): String {
+            val systemText = if (first) system else ""
+            return part
+                .replace(SYSTEM_PLACEHOLDER, systemText)
+                .replace(USER_PLACEHOLDER, user)
+                .replace(ASSISTANT_PLACEHOLDER, assistant)
+        }
+
+        fun userText(text: String): String =
+            if (first && !hasSystemSlot && system.isNotEmpty()) "$system\n\n$text" else text
+
+        messages.filter { it.role != "system" }.forEach { turn ->
+            when (turn.role) {
+                "user" -> {
+                    // Two user turns in a row: close the earlier one with an empty reply.
+                    pendingUser?.let { sb.append(fill(template, it, "")); first = false }
+                    pendingUser = userText(turn.text)
+                }
+                "assistant" -> {
+                    val reply = stripThinkingForHistory(turn.text).ifBlank { turn.text }.trim()
+                    // An empty assistant turn is the reply still to be written; the open turn below covers it.
+                    if (reply.isNotEmpty()) {
+                        sb.append(fill(template, pendingUser ?: userText(""), reply))
+                        first = false
+                        pendingUser = null
+                    }
+                }
+            }
+        }
+        sb.append(fill(openTurn, pendingUser ?: userText(""), ""))
         return sb.toString()
     }
 
@@ -1193,17 +1534,21 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         if (systemContent.isNotEmpty()) {
             sb.append("<|im_start|>system\n$systemContent<|im_end|>\n")
         }
+        // Low thinking level: the template appends this to the last user message.
+        val lowEffort = thinkingEnabled && thinkingEffort <= com.llmhub.llmhub.data.ThinkingLevels.LOW
+        val lastUser = history.indexOfLast { it.role == "user" && it.text.isNotBlank() }
+        fun userText(content: String, last: Boolean) = if (last && lowEffort) "$content\n\n{reasoning effort: low}" else content
         if (history.isEmpty()) {
             val userContent = cleanPrompt.trim()
             if (userContent.isNotEmpty()) {
-                sb.append("<|im_start|>user\n$userContent<|im_end|>\n")
+                sb.append("<|im_start|>user\n${userText(userContent, true)}<|im_end|>\n")
             }
         } else {
-            history.forEach { message ->
+            history.forEachIndexed { index, message ->
                 val content = message.text.trim()
                 if (content.isNotEmpty()) {
                     if (message.role == "user") {
-                        sb.append("<|im_start|>user\n$content<|im_end|>\n")
+                        sb.append("<|im_start|>user\n${userText(content, index == lastUser)}<|im_end|>\n")
                     } else {
                         val formattedAssistant = if (content.contains("<think>") && content.contains("</think>")) {
                             "<think></think>" + content.substringAfterLast("</think>").trim()
@@ -1254,6 +1599,33 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         return sb.toString()
     }
 
+    /**
+     * The GGUF's own Gemma 4 chat template, text path: <|think|> opens the system turn when thinking is on, and an
+     * empty thought channel after "<|turn>model" asks for a direct answer when it is off. llama.cpp adds <bos>.
+     */
+    private fun buildGemma4Prompt(messages: List<VlmPromptTurn>, thinkingEnabled: Boolean): String {
+        val sb = StringBuilder()
+        var turns: List<VlmPromptTurn> = messages
+        val system = turns.firstOrNull()?.takeIf { it.role == "system" }?.text?.trim().orEmpty()
+        if (turns.firstOrNull()?.role == "system") turns = turns.drop(1)
+        if (thinkingEnabled || system.isNotEmpty()) {
+            sb.append("<|turn>system\n")
+            if (thinkingEnabled) sb.append("<|think|>\n")
+            sb.append(system).append("<turn|>\n")
+        }
+        turns.forEach { turn ->
+            if (turn.role == "assistant") {
+                val answer = stripThinkingForHistory(turn.text)
+                if (answer.isNotEmpty()) sb.append("<|turn>model\n").append(answer).append("<turn|>\n")
+            } else {
+                sb.append("<|turn>").append(turn.role).append('\n').append(turn.text.trim()).append("<turn|>\n")
+            }
+        }
+        sb.append("<|turn>model\n")
+        if (!thinkingEnabled) sb.append(GEMMA4_CHANNEL_OPEN).append(GEMMA4_THOUGHT_LABEL).append(GEMMA4_CHANNEL_CLOSE)
+        return sb.toString()
+    }
+
     /** The answer of an earlier reply: what follows its thinking block, or nothing if it never left it. */
     private fun stripThinkingForHistory(reply: String): String {
         var answer = reply
@@ -1277,7 +1649,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         val currentDate = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val validRecipients = if (thinkingEnabled) "\"self\", \"user\"" else "\"user\""
         val sb = StringBuilder()
-        sb.append("<|start|>system<|message|>$effectiveSystem\nKnowledge cutoff: 2026-01-04.\nCurrent date: $currentDate.\n\nReasoning strength: high.\n\n# Valid recipients: $validRecipients.<|eot|>")
+        sb.append("<|start|>system<|message|>$effectiveSystem\nKnowledge cutoff: 2026-01-04.\nCurrent date: $currentDate.\n\nReasoning strength: ${com.llmhub.llmhub.data.ThinkingLevels.word(thinkingEffort)}.\n\n# Valid recipients: $validRecipients.<|eot|>")
         if (history.isEmpty()) {
             sb.append("<|start|>user<|message|>${cleanPrompt.trim()}<|eot|>")
         } else {

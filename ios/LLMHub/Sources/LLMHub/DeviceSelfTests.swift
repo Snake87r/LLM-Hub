@@ -30,6 +30,22 @@ enum DeviceSelfTests {
                     case "lfm3": failures += try await checkLfm3Text()
                     case "lfm3-vl": failures += try await checkLfm3Vision()
                     case "gemma4": failures += try await checkGemma4LiteRT()
+                    case "aion-gguf": failures += try await checkAionGguf()
+                    case "aion": failures += try await checkAionLiteRT(gpu: true)
+                    case "aion-cpu": failures += try await checkAionLiteRT(gpu: false)
+                    case "aion-clean":
+                        // Staged and catalog test copies, plus downloads an interrupted run left in tmp.
+                        let fm = FileManager.default
+                        try? fm.removeItem(at: documents.appendingPathComponent("aion.litertlm"))
+                        try? fm.removeItem(at: documents.appendingPathComponent("llmhub-test-Aion-1.0-Instruct-2.3B_q8_ekv4096.litertlm"))
+                        for name in (try? fm.contentsOfDirectory(atPath: NSTemporaryDirectory())) ?? [] where name.hasPrefix("CFNetworkDownload") {
+                            try? fm.removeItem(atPath: (NSTemporaryDirectory() as NSString).appendingPathComponent(name))
+                        }
+                    case "aion-catalog": failures += try await checkAionCatalogLiteRT()
+                    case "flash-moe": failures += try await checkFlashStreamingMoe()
+                    case "flash-moe-gpu": failures += try await checkFlashStreamingGpuPrefill()
+                    case "inkling": failures += try await checkInkling()
+                    case "inkling-clean": removeInklingTestModel()
                     default: failures.append("Unknown self-test \(check)")
                     }
                 } catch {
@@ -322,6 +338,401 @@ enum DeviceSelfTests {
         }
         await backend.unload()
         return failures
+    }
+
+    // MARK: - Aion (llama.cpp b12631 with llmhub-aion.patch)
+
+    private static let aionURL = "https://huggingface.co/timmyboy26/aion-1.0-instruct-2.3b-q4_0-gguf/resolve/b783c0eec446e1c4f02b60d2ca7a6e60e0533d7f/Aion-1.0-Instruct-2.3B-Q4_0.gguf"
+    private static let aionSHA256 = "82a71c2311e3803a166aa11da844d4b547839ed2d941c1384e812e29070519be"
+
+    /// Downloads Aion 1.0 Instruct 2.3B Q4_0 (pinned, SHA-256 checked, about 1.4 GB), which needs the `aion`
+    /// architecture from llmhub-aion.patch, loads every layer on the GPU and asks a one-word question and for a
+    /// paragraph, in Aion's chat format. Logs the decode speed. Returns failures.
+    static func checkAionGguf() async throws -> [String] {
+        // A copy already placed in Documents (devicectl) is used when its SHA-256 matches.
+        let local = documents.appendingPathComponent("llmhub-test-Aion-1.0-Instruct-2.3B-Q4_0.gguf")
+        let model = FileManager.default.fileExists(atPath: local.path) && (try? sha256(local)) == aionSHA256
+            ? local : try await downloadPinned(aionURL, sha256: aionSHA256)
+        defer { try? FileManager.default.removeItem(at: model) }
+        let backend = DirectLlamaCppBackend.shared
+        let started = Date()
+        try await backend.load(path: model.path, projector: nil, contextSize: 4096, gpuLayers: 99)
+        defer { Task { await backend.unload() } }
+        log("AION_TEST: loaded in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+
+        // LLMBackend formats GGUF prompts with the model's template (applyChatTemplate), which must resolve to the
+        // `aion` built-in template from llmhub-aion.patch rather than Phi-3's.
+        var failures = [String]()
+        func aionPrompt(_ user: String) async -> String {
+            await backend.applyChatTemplate(systemPrompt: nil, userPrompt: user) ?? ""
+        }
+        let templated = await aionPrompt("Hi")
+        log("AION_TEST: template=\(templated.debugDescription)")
+        if !templated.hasPrefix("<|system|>You are Aion Instruct, a large language model trained by Microsoft.\nKnowledge cutoff: 2025-12")
+            || !templated.hasSuffix("<|end|><|user|>Hi<|end|><|assistant|>") {
+            failures.append("Aion chat template: \(templated.debugDescription)")
+        }
+        func reply(_ user: String, maxTokens: Int) async throws -> (String, Double) {
+            var text = ""
+            var rate = 0.0
+            let stream = await backend.stream(
+                prompt: await aionPrompt(user), imageData: nil, maxTokens: maxTokens,
+                temperature: 0, topK: 1, topP: 1, stopSequences: ["<|end|>"])
+            for try await update in stream { text = update.text; rate = update.tokensPerSecond }
+            return (text, rate)
+        }
+
+        let (answer, _) = try await reply("What is the capital of France? Answer in one word.", maxTokens: 32)
+        log("AION_TEST: direct reply=\(answer.prefix(200))")
+        if !answer.localizedCaseInsensitiveContains("Paris") { failures.append("Aion answer: \(answer)") }
+
+        let (paragraph, rate) = try await reply(
+            "Write one paragraph of about 150 words about the history of the Eiffel Tower.", maxTokens: 400)
+        log("AION_TEST: paragraph tokPerSec=\(String(format: "%.1f", rate)) text=\(paragraph.prefix(800))")
+        if !paragraph.localizedCaseInsensitiveContains("Eiffel") { failures.append("Aion paragraph: \(paragraph.prefix(300))") }
+        return failures
+    }
+
+    /// Aion 1.0 Instruct 2.3B as LiteRT-LM int8 (timmyboy26/aion-1.0-instruct-2.3b-litert-lm) staged as Documents/aion.litertlm.
+    /// The recall prompt puts a code before ~2,800 tokens of filler, past Aion's 2,048-token sliding window, so only its
+    /// full-attention layers can still see it.
+    static func checkAionLiteRT(gpu: Bool) async throws -> [String] {
+        let model = documents.appendingPathComponent("aion.litertlm")
+        // The app's container is sandboxed, so `-AionModelURL http://127.0.0.1:PORT/aion.litertlm` fetches it once.
+        let arguments = ProcessInfo.processInfo.arguments
+        if gpu, let i = arguments.firstIndex(of: "-AionModelURL"), i + 1 < arguments.count, let url = URL(string: arguments[i + 1]) {
+            let (temp, _) = try await URLSession.shared.download(from: url)
+            try? FileManager.default.removeItem(at: model)
+            try FileManager.default.moveItem(at: temp, to: model)
+            log("AION_TEST: fetched \(url) to Documents")
+        }
+        guard FileManager.default.fileExists(atPath: model.path) else { return ["Stage \(model.path) first"] }
+        let tag = "AION_TEST[\(gpu ? "gpu" : "cpu")]"
+        let backend = LiteRTLMBackend.shared
+        let started = Date()
+        try await backend.loadModel(
+            at: model.path, modelName: "Aion 1.0 Instruct 2.3B (LiteRT-LM test)", supportsVision: false, supportsAudio: false,
+            supportsGpu: gpu, supportsMtp: false, maxTokens: 4096)
+        log("\(tag): loaded in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        let filler = (1...200).map { "Log entry \($0): the routine inspection of section \($0) found nothing unusual." }.joined(separator: " ")
+        let cases: [(String, String, String?)] = [
+            ("capital", "What is the capital of France? Answer in one word.", "Paris"),
+            ("explain", "Explain in three sentences why the sky is blue.", nil),
+            ("recall", "Remember this: the access code for the archive is BLUE-HERON-4417.\n\n\(filler)\n\n" +
+                "What is the access code for the archive? Reply with the code only.", "4417"),
+            ("german", "Wie heißt die Hauptstadt von Deutschland? Antworte mit einem Wort.", "Berlin"),
+        ]
+        var failures = [String]()
+        for (label, prompt, expected) in cases {
+            var reply = ""
+            var speed = 0.0
+            let t0 = Date()
+            try await backend.generateStream(
+                prompt: prompt, imageURL: nil, audioURL: nil, systemPrompt: nil,
+                temperature: 0, topK: 1, topP: 1, maxTokens: 1024, useThinking: false, enableAgentTools: false
+            ) { text, _, tokensPerSecond in reply = text; speed = tokensPerSecond }
+            log("\(tag) \(label): \(String(format: "%.1f", Date().timeIntervalSince(t0))) s decode tok/s=\(String(format: "%.1f", speed)) reply=\(reply.prefix(800))")
+            if let expected, !reply.localizedCaseInsensitiveContains(expected) { failures.append("\(tag) \(label): \(reply.prefix(300))") }
+        }
+        await backend.unload()
+        return failures
+    }
+
+    /// The catalog's "Aion 1.0 Instruct 2.3B (LiteRT-LM)" entry: downloads its pinned Hugging Face file (SHA-256 checked,
+    /// 2.33 GB), loads it as the app does (GPU, the entry's MTP and context settings) and chats in the plain
+    /// "User: ... / Assistant:" form ChatScreen builds for Aion, including a follow-up that needs the history.
+    static func checkAionCatalogLiteRT() async throws -> [String] {
+        guard let entry = ModelData.allModels().first(where: { $0.name == "Aion 1.0 Instruct 2.3B (LiteRT-LM)" }) else {
+            return ["No Aion LiteRT-LM catalog entry"]
+        }
+        let model = try await downloadPinned(entry.url.replacingOccurrences(of: "?download=true", with: ""),
+                                             sha256: "ac4a1d75a948123c7365a50cb75fb27d28da5aad670d22e8ff3f91714749bc1f")
+        defer { try? FileManager.default.removeItem(at: model) }
+        let backend = LiteRTLMBackend.shared
+        try await backend.loadModel(
+            at: model.path, modelName: entry.name, supportsVision: entry.supportsVision, supportsAudio: entry.supportsAudio,
+            supportsGpu: entry.supportsGpu, supportsMtp: entry.supportsMtp, maxTokens: entry.contextWindowSize)
+        func chat(_ prompt: String) async throws -> String {
+            var reply = ""
+            var speed = 0.0
+            try await backend.generateStream(
+                prompt: prompt, imageURL: nil, audioURL: nil, systemPrompt: nil,
+                temperature: 0, topK: 1, topP: 1, maxTokens: 256, useThinking: false, enableAgentTools: false
+            ) { text, _, tokensPerSecond in reply = text; speed = tokensPerSecond }
+            log("AION_CATALOG: decode tok/s=\(String(format: "%.1f", speed)) reply=\(reply.prefix(300))")
+            return reply
+        }
+        var failures = [String]()
+        let first = try await chat("User: What is the capital of France? Answer in one word.\nAssistant:")
+        if !first.localizedCaseInsensitiveContains("Paris") { failures.append("Aion catalog answer: \(first.prefix(200))") }
+        let second = try await chat("User: What is the capital of France? Answer in one word.\nAssistant: \(first)\n" +
+            "User: And what river runs through it? Answer in one word.\nAssistant:")
+        if !second.localizedCaseInsensitiveContains("Seine") { failures.append("Aion catalog follow-up: \(second.prefix(200))") }
+        await backend.unload()
+        return failures
+    }
+
+    /// MoE flash streaming with LFM2.5-24B-A2B (Q2_K_L 9.5 GB or Q4_0 13.6 GB, whichever the app downloaded), through
+    /// LLMBackend as the app loads it. Uses the app's download in place; never downloads or copies the model.
+    static func checkFlashStreamingMoe() async throws -> [String] {
+        let backend = LLMBackend.shared
+        guard let model = ModelData.allModels().first(where: {
+            $0.name.hasPrefix("LFM2.5-24B-A2B") && backend.isModelAvailableLocally($0)
+        }), let path = try? backend.resolveModelGGUFPath(for: model) else {
+            return ["Download an LFM2.5-24B-A2B build in the app first"]
+        }
+        log("FLASH_MOE: \(model.name)")
+        guard LLMBackend.flashStreamingEnabled(for: model, path: path) else {
+            return ["Flash streaming is off or the GGUF is not MoE: \(path)"]
+        }
+        backend.selectedBackend = "CPU"
+        var started = Date()
+        try await backend.loadModel(model)
+        log("FLASH_MOE: loaded in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        func ask(_ prompt: String) async throws -> String {
+            var reply = ""
+            var speed = 0.0
+            started = Date()
+            try await backend.generate(prompt: prompt, maxTokensOverride: 256) { text, _, tokensPerSecond in
+                reply = text
+                speed = tokensPerSecond
+            }
+            log("FLASH_MOE: \(String(format: "%.1f", Date().timeIntervalSince(started))) s, decode tok/s=\(String(format: "%.2f", speed)) reply=\(reply.prefix(400))")
+            return reply
+        }
+        var failures = [String]()
+        let first = try await ask("What is the capital of France? Answer in one word.")
+        if !first.localizedCaseInsensitiveContains("Paris") { failures.append("Flash MoE answer: \(first.prefix(200))") }
+        let second = try await ask("Write three sentences about the history of the Eiffel Tower.")
+        if !second.localizedCaseInsensitiveContains("Eiffel") { failures.append("Flash MoE paragraph: \(second.prefix(200))") }
+        backend.unloadModel()
+        return failures
+    }
+
+    /// Flash streaming on the CPU, then with the GPU backend (the prompt on Metal, decode on the CPU), on the same long
+    /// prompt, logging prompt and decode tok/s. Same download rules as flash-moe.
+    static func checkFlashStreamingGpuPrefill() async throws -> [String] {
+        let backend = LLMBackend.shared
+        guard let model = ModelData.allModels().first(where: {
+            $0.name.hasPrefix("LFM2.5-24B-A2B") && backend.isModelAvailableLocally($0)
+        }) else { return ["Download an LFM2.5-24B-A2B build in the app first"] }
+        let facts = [
+            "The Eiffel Tower was built for the 1889 World's Fair in Paris, which marked the centenary of the French Revolution.",
+            "Gustave Eiffel's company designed and built it, with the engineers Maurice Koechlin and Emile Nouguier drawing the first plans.",
+            "Construction began in January 1887 and the tower opened on 31 March 1889 after about two years, two months and five days of work.",
+            "It is made of about 18,000 wrought iron parts joined by roughly 2.5 million rivets.",
+            "At 300 metres it was the tallest man-made structure in the world until the Chrysler Building was finished in 1930.",
+            "Many artists signed a protest against it in 1887, calling it useless and monstrous.",
+            "The city's permit was for twenty years, and the tower was saved partly because it proved useful for radio transmission.",
+            "It is repainted about every seven years, and each repainting uses around sixty tonnes of paint.",
+        ]
+        let document = (0..<5).map { round in facts.map { "Part \(round + 1). \($0)" }.joined(separator: " ") }.joined(separator: "\n\n")
+        let prompt = document + "\n\nUsing only the text above, in which year did the Eiffel Tower open? Answer in one short sentence."
+        var failures = [String]()
+        for gpu in [false, true] {
+            backend.selectedBackend = gpu ? "GPU" : "CPU"
+            var started = Date()
+            try await backend.loadModel(model)
+            let label = gpu ? "GPU" : "CPU"
+            log("FLASH_GPU: \(model.name) \(label) loaded in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+            var reply = ""
+            var speed = 0.0
+            var firstWord: TimeInterval?
+            started = Date()
+            try await backend.generate(prompt: prompt, maxTokensOverride: 160) { text, _, tokensPerSecond in
+                if firstWord == nil, !text.isEmpty { firstWord = Date().timeIntervalSince(started) }
+                reply = text
+                speed = tokensPerSecond
+            }
+            let promptRead = await DirectLlamaCppBackend.shared.lastFlashPrompt
+            let promptSpeed = promptRead.map { $0.seconds > 0 ? Double($0.tokens) / $0.seconds : 0 } ?? 0
+            log("FLASH_GPU: \(label) prompt \(promptRead?.tokens ?? 0) tokens in \(String(format: "%.2f", promptRead?.seconds ?? 0)) s, prompt tok/s=\(String(format: "%.1f", promptSpeed)), decode tok/s=\(String(format: "%.2f", speed)), first word \(String(format: "%.1f", firstWord ?? -1)) s reply=\(reply.suffix(200))")
+            if !reply.contains("1889") { failures.append("\(label) answer: \(reply.suffix(200))") }
+            backend.unloadModel()
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        return failures
+    }
+
+    /// The Inkling 2 Mini quant under test: `-InklingQuant UD-IQ2_XXS` or LLMHUB_INKLING_QUANT (default UD-Q2_K_XL).
+    /// LLMHUB_TEST_MODEL and LLMHUB_TEST_PROJECTOR run the same checks on another vision catalog model by name.
+    private static func inklingTestModel() -> AIModel? {
+        if let name = ProcessInfo.processInfo.environment["LLMHUB_TEST_MODEL"] {
+            return ModelData.allModels().first { $0.name == name }
+        }
+        let arguments = ProcessInfo.processInfo.arguments
+        let quant = arguments.firstIndex(of: "-InklingQuant").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
+            ?? ProcessInfo.processInfo.environment["LLMHUB_INKLING_QUANT"] ?? "UD-Q2_K_XL"
+        return ModelData.allModels().first { $0.name == "Inkling 2 Mini (\(quant), GGUF)" }
+    }
+
+    private static func inklingProjector() -> AIModel? {
+        if let name = ProcessInfo.processInfo.environment["LLMHUB_TEST_PROJECTOR"] {
+            return ModelData.allModels().first { $0.name == name }
+        }
+        return ModelData.allModels().first { $0.name == "Inkling 2 Mini (Vision Projector, Q8_0)" }
+    }
+
+    /// Deletes the quant and the vision projector checkInkling downloaded.
+    static func removeInklingTestModel() {
+        for model in [inklingTestModel(), inklingProjector()].compactMap({ $0 }) {
+            if let folder = try? SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: .llamaCpp) {
+                try? FileManager.default.removeItem(at: folder)
+            }
+        }
+        try? FileManager.default.removeItem(at: documents.appendingPathComponent("llmhub-test-inkling-circle.jpg"))
+    }
+
+    /// Downloads a catalog GGUF into its model folder, as the app's downloader names it.
+    private static func downloadIntoModelFolder(_ model: AIModel) async throws {
+        let folder = try SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: .llamaCpp)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        log("INKLING: downloading \(model.name)")
+        let (temporary, _) = try await URLSession.shared.download(from: URL(string: model.url)!)
+        let target = folder.appendingPathComponent(model.requiredFileNames[0])
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.moveItem(at: temporary, to: target)
+    }
+
+    /// Inkling 2 Mini on the GPU backend with flash streaming on (the prompt on Metal, decode on the CPU) and off (every
+    /// layer on Metal), each with thinking on and off. Thinking on
+    /// shows a thinking block and then the answer; thinking off shows the answer alone. Downloads the quant into the
+    /// app's model folder when it is missing (inkling-clean deletes it). Logs prompt and decode tok/s.
+    static func checkInkling() async throws -> [String] {
+        let backend = LLMBackend.shared
+        guard let model = inklingTestModel() else { return ["No Inkling 2 Mini catalog entry for that quant"] }
+        guard let projector = inklingProjector() else { return ["No Inkling 2 Mini vision projector entry"] }
+        if !backend.isModelAvailableLocally(model) { try await downloadIntoModelFolder(model) }
+        if !backend.isModelAvailableLocally(projector) { try await downloadIntoModelFolder(projector) }
+        // A red circle on white, for image input.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let circle = UIGraphicsImageRenderer(size: CGSize(width: 448, height: 448), format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 448, height: 448))
+            UIColor.red.setFill()
+            context.cgContext.fillEllipse(in: CGRect(x: 74, y: 74, width: 300, height: 300))
+        }
+        let imageFile = documents.appendingPathComponent("llmhub-test-inkling-circle.jpg")
+        guard let jpeg = circle.jpegData(compressionQuality: 0.95) else { return ["Could not encode the test image"] }
+        try jpeg.write(to: imageFile)
+        guard let path = try? backend.resolveModelGGUFPath(for: model) else { return ["\(model.name) is not on disk"] }
+        log("INKLING: \(model.name) at \((path as NSString).lastPathComponent)")
+        backend.selectedBackend = "GPU"
+        let thinkingBefore = backend.enableThinking
+        let visionBefore = backend.enableVision
+        backend.enableVision = true
+        let flashKey = LLMBackend.flashStreamingKey(for: model)
+        let flashBefore = UserDefaults.standard.object(forKey: flashKey)
+        defer {
+            backend.enableThinking = thinkingBefore
+            backend.enableVision = visionBefore
+            UserDefaults.standard.set(flashBefore, forKey: flashKey)
+        }
+        var failures = [String]()
+        // Flash streaming on (the prompt on Metal, decode on the CPU), then off (every layer on Metal); with
+        // LLMHUB_INKLING_CPU=1 also off on the CPU backend.
+        // LLMHUB_INKLING_FLASH_ONLY=1 skips the all-layers runs (a phone cannot hold the whole model).
+        var configs: [(flash: Bool, backend: String)] = [(true, "GPU")]
+        if ProcessInfo.processInfo.environment["LLMHUB_INKLING_FLASH_ONLY"] != "1" { configs.append((false, "GPU")) }
+        if ProcessInfo.processInfo.environment["LLMHUB_INKLING_CPU"] == "1" { configs.append((false, "CPU")) }
+        for (flash, backendName) in configs {
+            backend.selectedBackend = backendName
+            UserDefaults.standard.set(flash, forKey: flashKey)
+            let mode = flash ? "flash streaming" : backendName == "CPU" ? "all layers on the CPU" : "all layers on the GPU"
+            guard LLMBackend.flashStreamingEnabled(for: model, path: path) == flash else {
+                failures.append("Flash streaming setting \(flash) not applied"); continue
+            }
+            var started = Date()
+            try await backend.loadModel(model)
+            log("INKLING: \(mode): loaded in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+            for thinking in [true, false] {
+                backend.enableThinking = thinking
+                var reply = ""
+                var speed = 0.0
+                started = Date()
+                try await backend.generate(prompt: "What is the capital of France? Answer in one word.", maxTokensOverride: 1024) { text, _, tokensPerSecond in
+                    reply = text
+                    speed = tokensPerSecond
+                }
+                let promptRead = flash ? await DirectLlamaCppBackend.shared.lastFlashPrompt : await DirectLlamaCppBackend.shared.lastPrompt
+                let promptSpeed = promptRead.map { $0.seconds > 0 ? Double($0.tokens) / $0.seconds : 0 } ?? 0
+                let shown = reply.replacingOccurrences(of: "\u{200B}", with: "")
+                log("INKLING: \(mode), thinking \(thinking ? "on" : "off"): prompt \(promptRead?.tokens ?? 0) tokens at \(String(format: "%.1f", promptSpeed)) tok/s, decode \(String(format: "%.2f", speed)) tok/s, reply=\(shown.prefix(500))")
+                let label = "\(mode), thinking \(thinking ? "on" : "off")"
+                let answer = shown.components(separatedBy: "ENDTHINK").last ?? shown
+                if !answer.localizedCaseInsensitiveContains("Paris") { failures.append("\(label): \(shown.suffix(200))") }
+                if shown.contains("<|") { failures.append("\(label) shows block tokens: \(shown.prefix(200))") }
+                // Off asks for effort 0; Inkling may still think there, and that thought is shown, not hidden.
+                if thinking && !shown.contains("THINK") { failures.append("\(label): no thinking block") }
+            }
+            // Image input: the vision projector loads with the model and the image is its own user block.
+            backend.enableThinking = false
+            var imageReply = ""
+            try await backend.generate(prompt: "What color is the circle in this image? Answer in one word.",
+                                       imageURL: imageFile, maxTokensOverride: 256) { text, _, _ in imageReply = text }
+            let imagePrompt = flash ? await DirectLlamaCppBackend.shared.lastFlashPrompt : await DirectLlamaCppBackend.shared.lastPrompt
+            let imageShown = imageReply.replacingOccurrences(of: "\u{200B}", with: "")
+            log("INKLING: \(mode), image: prompt \(imagePrompt?.tokens ?? 0) tokens, reply=\(imageShown.prefix(300))")
+            if !imageShown.localizedCaseInsensitiveContains("red") { failures.append("\(mode) image: \(imageShown.prefix(200))") }
+            backend.unloadModel()
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+        return failures
+    }
+
+    /// The model under LLMHUB_TEST_MODEL (catalog name) at every thinking level of its picker (ThinkingLevels): Off
+    /// None with thinking off, the rest with it on. Asks the bat-and-ball question once per level and
+    /// logs the thought's length, the answer and decode tok/s. Downloads the model when missing.
+    static func checkThinkingLevels() async throws -> [String] {
+        let backend = LLMBackend.shared
+        guard let name = ProcessInfo.processInfo.environment["LLMHUB_TEST_MODEL"],
+              let model = ModelData.allModels().first(where: { $0.name == name }) else { return ["LLMHUB_TEST_MODEL names no catalog model"] }
+        guard let family = ThinkingLevels.family(model.name) else { return ["\(model.name) has no thinking levels"] }
+        if !backend.isModelAvailableLocally(model) { try await downloadIntoModelFolder(model) }
+        let thinkingBefore = backend.enableThinking
+        let effortBefore = UserDefaults.standard.object(forKey: family == .inkling ? InklingFormat.effortKey : "thinking_effort_\(family.rawValue)")
+        defer {
+            backend.enableThinking = thinkingBefore
+            UserDefaults.standard.set(effortBefore, forKey: family == .inkling ? InklingFormat.effortKey : "thinking_effort_\(family.rawValue)")
+        }
+        backend.selectedBackend = "GPU"
+        var started = Date()
+        try await backend.loadModel(model)
+        log("LEVELS: \(model.name) loaded in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        let question = "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost? Give the final answer in cents."
+        var failures = [String]()
+        for (index, level) in ThinkingLevels.levels(family).enumerated() {
+            backend.enableThinking = index > 0
+            if index > 0 { ThinkingLevels.setSavedEffort(family, level.effort) }
+            var reply = ""
+            var speed = 0.0
+            started = Date()
+            try await backend.generate(prompt: question, maxTokensOverride: 2048) { text, _, tokensPerSecond in
+                reply = text
+                speed = tokensPerSecond
+            }
+            // The thought is between the app's sentinels, or between <think> tags (the UI reads both).
+            let shown = reply.replacingOccurrences(of: "\u{200B}", with: "")
+                .replacingOccurrences(of: "<think>", with: "THINK").replacingOccurrences(of: "</think>", with: "ENDTHINK")
+            let closed = shown.contains("ENDTHINK")
+            let thought = shown.components(separatedBy: "THINK").dropFirst().first.map { $0.replacingOccurrences(of: "END", with: "") } ?? ""
+            let answer = closed || !shown.contains("THINK") ? (shown.components(separatedBy: "ENDTHINK").last ?? shown) : ""
+            let flat = { (text: String) in text.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces) }
+            log("LEVELS: \(level.labelKey) thinking=\(index > 0) thoughtChars=\(thought.count) thoughtClosed=\(closed) decode \(String(format: "%.2f", speed)) tok/s in \(String(format: "%.0f", Date().timeIntervalSince(started))) s answer=\(flat(String(answer.suffix(300)))) | thought end=\(flat(String(thought.suffix(300))))")
+            if !answer.contains("5") { failures.append("\(level.labelKey): \(answer.suffix(200))") }
+            if shown.contains("<|") || shown.contains("{reasoning effort") { failures.append("\(level.labelKey) shows prompt tokens") }
+        }
+        backend.unloadModel()
+        return failures
+    }
+
+    /// Deletes the model checkThinkingLevels downloaded.
+    static func removeThinkingLevelsTestModel() {
+        guard let name = ProcessInfo.processInfo.environment["LLMHUB_TEST_MODEL"],
+              let model = ModelData.allModels().first(where: { $0.name == name }),
+              let folder = try? SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: .llamaCpp) else { return }
+        try? FileManager.default.removeItem(at: folder)
     }
 
     private static func lfm3Reply(_ prompt: String, imageData: Data? = nil, maxTokens: Int) async throws -> String {

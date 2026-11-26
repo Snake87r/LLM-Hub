@@ -37,6 +37,8 @@ class LiteRtLmEmbeddingService(
     companion object {
         private const val TAG = "LiteRtLmEmbedding"
         private const val MAX_TEXT_CHARS = 6000
+        // 6000 characters are at most a few thousand tokens: four halvings bring any of them under 1024.
+        private const val MAX_SPLIT_DEPTH = 4
         private const val QUERY_PREFIX = "task: search result | query: "
         private const val DOCUMENT_PREFIX = "title: none | text: "
         private const val NPU = "NPU"
@@ -117,11 +119,10 @@ class LiteRtLmEmbeddingService(
     /**
      * The folder LiteRT-LM loads its NPU dispatch library from.
      *
-     * LiteRT-LM 0.19 asks the dispatch library for LiteRtDispatchQueryInterface. The litert-npu-runtime
-     * 2.3.x libraries in the APK's native library folder (used by the CompiledModel features) only export
-     * the older LiteRtDispatchGetApi, so LiteRT-LM gets its own libraries, built from the LiteRT revision it
-     * pins (tools/litertlm_npu) and shipped in assets/litertlm_npu. Each vendor has a folder with only its
-     * own dispatch library, because LiteRT loads the first one it finds.
+     * From LiteRT-LM 0.20 the engine runs on the app's libLiteRt.so (litert 2.4), so it uses the same
+     * litert-npu-runtime dispatch libraries as the CompiledModel features, from the APK's native library
+     * folder. Each vendor gets a folder with only its own dispatch library, because LiteRT loads the first
+     * one it finds.
      */
     private fun prepareNpuLibraryDir(): String {
         val nativeDir = context.applicationInfo.nativeLibraryDir
@@ -135,8 +136,8 @@ class LiteRtLmEmbeddingService(
         return try {
             val library = "libLiteRtDispatch_$vendor.so"
             val dir = File(context.filesDir, "litertlm_npu/$vendor").apply { mkdirs() }
-            val bytes = context.assets.open("litertlm_npu/$library").use { it.readBytes() }
-            File(dir, library).let { if (it.length() != bytes.size.toLong()) it.writeBytes(bytes) }
+            val source = File(nativeDir, library)
+            File(dir, library).let { if (it.length() != source.length()) source.copyTo(it, overwrite = true) }
             if (vendor == "Qualcomm") linkQnnRuntime(dir)
             dir.absolutePath
         } catch (e: Exception) {
@@ -146,50 +147,81 @@ class LiteRtLmEmbeddingService(
     }
 
     /**
-     * The Qualcomm dispatch library loads QNN from its own folder and needs QAIRT 2.50 (QNN system API 1.14,
-     * assets/qnnlibs_litert). Those 100 MB are kept once in files/litert_npu_qnn_250, where the CompiledModel
+     * The Qualcomm dispatch library loads QNN from its own folder and needs the QAIRT runtime ([QairtRuntime],
+     * assets/qnnlibs_litert). Those 100 MB are kept once in [QairtRuntime.dir], where the CompiledModel
      * features stage them too, and linked into [dir]. The Stable Diffusion pack (assets/qnnlibs, system API
      * 1.5) is a different runtime and must not end up here.
      */
     private fun linkQnnRuntime(dir: File) {
-        val names = context.assets.list("qnnlibs_litert").orEmpty()
-        check(names.isNotEmpty()) { "QAIRT 2.50 libraries missing from assets/qnnlibs_litert" }
-        val store = File(context.filesDir, "litert_npu_qnn_250").apply { mkdirs() }
-        for (name in names) {
+        val store = com.llmhub.llmhub.data.QairtRuntime.stage(context)
+        for (name in context.assets.list(com.llmhub.llmhub.data.QairtRuntime.ASSET_DIR).orEmpty()) {
             val stored = File(store, name)
-            if (stored.length() == 0L) {
-                context.assets.open("qnnlibs_litert/$name").use { input -> stored.outputStream().use { input.copyTo(it) } }
-                stored.setReadable(true, false)
-                stored.setExecutable(true, false)
-            }
             val link = File(dir, name)
-            if (link.exists()) continue
+            // A link into an older runtime's folder dangles once QairtRuntime removes that folder (exists() is then
+            // false but the link still blocks symlink()); replace anything that is not this runtime's file.
+            if (link.exists() && link.canonicalPath == stored.canonicalPath) continue
+            link.delete()
             runCatching { android.system.Os.symlink(stored.path, link.path) }.onFailure { stored.copyTo(link, overwrite = true) }
         }
     }
 
-    private suspend fun embed(contents: List<InputData>): FloatArray? {
-        if (engine == null && !initialize()) return null
+    private suspend fun embed(contents: List<InputData>): FloatArray? = embedOrTooLong(contents).first
+
+    /** The embedding, or null with `true` when the engine refused the input for having too many tokens. */
+    private suspend fun embedOrTooLong(contents: List<InputData>): Pair<FloatArray?, Boolean> {
+        if (engine == null && !initialize()) return null to false
         return withContext(Dispatchers.Default) {
             mutex.withLock {
-                val current = engine ?: return@withLock null
+                val current = engine ?: return@withLock null to false
                 try {
                     current.computeEmbedding(contents, EmbeddingOptions(normalize = true, visionTokensPerImage = visionTokensPerImage))
                         .embedding
-                        .takeIf { it.isNotEmpty() }
+                        .takeIf { it.isNotEmpty() } to false
                 } catch (e: Throwable) {
-                    Log.e(TAG, "computeEmbedding failed: ${e.message}", e)
-                    null
+                    if (e.message?.contains("exceeds maximum supported signature length") == true) {
+                        Log.i(TAG, "Input has more tokens than ${model.name} accepts in one pass: ${e.message?.substringAfterLast('\n')?.trim()}")
+                        null to true
+                    } else {
+                        Log.e(TAG, "computeEmbedding failed: ${e.message}", e)
+                        null to false
+                    }
                 }
             }
         }
+    }
+
+    /**
+     * Embeds [text]. The NPU builds only have graphs up to 1024 tokens and refuse anything longer, where the
+     * standard build takes the whole text; a document chunk without sentence breaks (a table, a list, text in a
+     * script that does not end sentences with ". ") can be several times that. Such a text is embedded in halves,
+     * cut at a word boundary, and the halves are averaged by length, so no part of it is dropped.
+     */
+    private suspend fun embedText(prefix: String, text: String, depth: Int = 0): FloatArray? {
+        val (vector, tooLong) = embedOrTooLong(listOf(InputData.Text(prefix + text)))
+        if (vector != null || !tooLong || depth >= MAX_SPLIT_DEPTH || text.length < 2) return vector
+        val middle = text.length / 2
+        val cut = text.indexOfFirst(middle) { it.isWhitespace() }.takeIf { it in 1 until text.length - 1 } ?: middle
+        val head = text.substring(0, cut).trim()
+        val tail = text.substring(cut).trim()
+        if (head.isEmpty() || tail.isEmpty()) return null
+        val first = embedText(prefix, head, depth + 1) ?: return null
+        val second = embedText(prefix, tail, depth + 1) ?: return null
+        val total = (head.length + tail.length).toFloat()
+        val mean = FloatArray(first.size) { (first[it] * head.length + second[it] * tail.length) / total }
+        val norm = kotlin.math.sqrt(mean.sumOf { (it * it).toDouble() }).toFloat()
+        return if (norm > 0f) FloatArray(mean.size) { mean[it] / norm } else null
+    }
+
+    private inline fun String.indexOfFirst(from: Int, predicate: (Char) -> Boolean): Int {
+        for (i in from until length) if (predicate(this[i])) return i
+        return -1
     }
 
     override suspend fun generateEmbedding(text: String, isQuery: Boolean): FloatArray? {
         val clean = text.trim().take(MAX_TEXT_CHARS)
         if (clean.isEmpty()) return null
         val prefix = if (isQuery) QUERY_PREFIX else DOCUMENT_PREFIX
-        return embed(listOf(InputData.Text(prefix + clean)))
+        return embedText(prefix, clean)
     }
 
     /** [jpegOrPng] must be JPEG or PNG bytes. */

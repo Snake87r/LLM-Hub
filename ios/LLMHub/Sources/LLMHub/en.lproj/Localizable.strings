@@ -651,6 +651,8 @@
 "backend_npu" = "NPU (Hexagon)";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "Flash streaming";
+"flash_streaming_hint" = "Helps load MoE models larger than RAM.";
 "thinking_toggle_label" = "Enable Thinking";
 "gpu_not_supported" = "GPU not supported by this model";
 "load_model" = "Load Model";
@@ -913,11 +915,11 @@
 "hf_token_title" = "Hugging Face Token";
 "hf_token_subtitle" = "Personal access token for model downloads";
 "hf_token_dialog_title" = "Hugging Face Access Token";
-"hf_token_explanation" = "If the app's default token fails, hits rate limits, or when downloading gated models that require an accepted license, enter your personal read token from huggingface.co/settings/tokens.";
+"hf_token_explanation" = "Optional. Enter your personal read token from huggingface.co/settings/tokens if downloads hit rate limits or a model needs an accepted license.";
 "hf_token_placeholder" = "Enter personal token (hf_...)";
-"hf_token_using_default" = "Using default token";
+"hf_token_using_default" = "No token set";
 "hf_token_custom_active" = "Custom token active";
-"hf_token_clear" = "Reset to default";
+"hf_token_clear" = "Remove token";
 
 /* Edit Prompt Template */
 "edit" = "Edit";
@@ -1018,3 +1020,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors or Draw Things .ckpt. Encoders/VAE: compatible Draw Things .ckpt. Embeddings: SafeTensors. Select the matching model first.";
 "image_extras_android_help" = "LoRA, CLIP skip and encoder overrides require an imported GGUF/SafeTensors checkpoint. QNN/MNN weights are fixed. LoRA/embeddings: SafeTensors.";
 "image_extras_import_location" = "Import checkpoints, LoRAs, encoders and prompt lists in %1$@ → %2$@.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "Matching threshold";
+"rag_threshold_subtitle" = "How closely memory and documents must match your message to be used. Lower finds more, higher is stricter.";
+"rag_threshold_reset" = "Reset to defaults";
+"rag_threshold_similarity_alone" = "Similarity to match on its own";
+"rag_threshold_similarity_with_overlap" = "Similarity when words also overlap";
+"rag_threshold_overlap" = "Word overlap needed";
+"thinking_level" = "Thinking level";
+"thinking_level_off" = "Off";
+"thinking_level_none" = "None";
+"thinking_level_minimal" = "Minimal";
+"thinking_level_low" = "Low";
+"thinking_level_medium" = "Medium";
+"thinking_level_high" = "High";
+"thinking_level_max" = "Max";
+
+// Text to Speech
+"feature_text_to_speech" = "Text to Speech";
+"feature_text_to_speech_desc" = "Read any text aloud with your device's voices";
+"tts_input_hint" = "Enter or paste text here...";
+"tts_speak_button" = "Read Aloud";
+"tts_stop_button" = "Stop Reading";
+"tts_paste_button" = "Paste Text";
+"tts_clear_button" = "Clear";
+"tts_word_count" = "%d words";

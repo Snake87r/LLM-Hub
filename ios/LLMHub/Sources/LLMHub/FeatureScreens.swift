@@ -453,6 +453,7 @@ struct FeatureModelSettingsSheet: View {
     @State private var models: [AIModel] = []
     @State private var isRefreshingModels = false
     @State private var gpuLayersTemp: Double = 999
+    @State private var flashStreamingActive = false
     @State private var gpuLayerLimit: Double = 999
 
     private var selectedModel: AIModel? {
@@ -550,17 +551,24 @@ struct FeatureModelSettingsSheet: View {
                                 }
 
                                 if let model = selectedModel, model.modelFormat == .gguf {
-                                    GPULayersSlider(
-                                        value: $gpuLayersTemp,
-                                        maxLayers: gpuLayerLimit,
-                                        label: settings.localized("gpu_layers_label"),
-                                        onCommit: { saveGpuLayers(gpuLayersTemp) }
-                                    )
-                                    .padding(.top, 8)
+                                    // A flash-streamed MoE model reads the prompt on the GPU and decodes on the CPU: no layers setting.
+                                    if !flashStreamingActive {
+                                        GPULayersSlider(
+                                            value: $gpuLayersTemp,
+                                            maxLayers: gpuLayerLimit,
+                                            label: settings.localized("gpu_layers_label"),
+                                            onCommit: { saveGpuLayers(gpuLayersTemp) }
+                                        )
+                                        .padding(.top, 8)
+                                    }
+                                    FlashStreamingToggle(model: model, active: $flashStreamingActive)
+                                        .padding(.top, 8)
                                 }
                             }
 
-                            if showsThinkingToggle && selectedModelSupportsThinking {
+                            if showsThinkingToggle && selectedModelSupportsThinking, let family = ThinkingLevels.family(selectedModelName) {
+                                ThinkingLevelTile(family: family, enableThinking: $enableThinking)
+                            } else if showsThinkingToggle && selectedModelSupportsThinking {
                                 Toggle(settings.localized("enable_thinking"), isOn: $enableThinking)
                                     .tint(ApolloPalette.accentStrong)
                                     .foregroundColor(.white)
@@ -2706,6 +2714,7 @@ private struct IOS17VibeVoiceScreen: View {
         let isLlama      = modelName.contains("llama") || modelName.contains("mistral")
         let isLlama3     = isLlama && (modelName.contains("llama-3") || modelName.contains("llama 3") || modelName.contains("llama-3."))
         let isHarmonyModel = modelName.contains("gpt-oss") || modelName.contains("gpt_oss")
+        let isInkling = InklingFormat.isInklingName(modelName)
         let isMuseGlimmer = selectedFeatureModel(named: selectedModelName)?.chatTemplateFamily == .museGlimmer
         let isGranite42  = modelName.contains("granite-4.2") || modelName.contains("granite 4.2")
         let isGranite    = modelName.contains("granite") && !isGranite42
@@ -2810,7 +2819,7 @@ private struct IOS17VibeVoiceScreen: View {
 
             var museParts: [String] = []
             museParts.append("<|begin_of_text|>")
-            museParts.append("<|start|>system<|message|>\(systemPrompt)\nKnowledge cutoff: 2026-01-04.\nCurrent date: \(dateFormatter.string(from: Date())).\n\nReasoning strength: high.\n\n# Valid recipients: \"user\".<|eot|>")
+            museParts.append("<|start|>system<|message|>\(systemPrompt)\nKnowledge cutoff: 2026-01-04.\nCurrent date: \(dateFormatter.string(from: Date())).\n\nReasoning strength: \(ThinkingLevels.museStrength).\n\n# Valid recipients: \"user\".<|eot|>")
 
             for msg in truncatedHistory {
                 let content = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2955,7 +2964,13 @@ private struct IOS17VibeVoiceScreen: View {
             parts.append("Assistant:")
         }
 
-        let multiTurnPrompt = parts.joined(separator: "\n")
+        // Inkling 2: one block per message; LLMBackend adds the thinking block from the current setting.
+        let multiTurnPrompt = isInkling
+            ? "__RAW_PROMPT__" + InklingFormat.conversation(
+                system: systemPrompt,
+                history: truncatedHistory.map { (isUser: $0.role == "user", text: $0.content) },
+                current: text)
+            : parts.joined(separator: "\n")
 
         generationTask = Task {
             do {
@@ -6280,6 +6295,7 @@ struct VibeCoderScreen: View {
         let isLlama      = modelName.contains("llama") || modelName.contains("mistral")
         let isLlama3     = isLlama && (modelName.contains("llama-3") || modelName.contains("llama 3") || modelName.contains("llama-3."))
         let isHarmonyModel = modelName.contains("gpt-oss") || modelName.contains("gpt_oss")
+        let isInkling = InklingFormat.isInklingName(modelName)
         let isMuseGlimmer = selectedFeatureModel(named: selectedModelName)?.chatTemplateFamily == .museGlimmer
         let isGranite42  = modelName.contains("granite-4.2") || modelName.contains("granite 4.2")
         let isGranite    = modelName.contains("granite") && !isGranite42
@@ -6322,6 +6338,17 @@ struct VibeCoderScreen: View {
         // 4. System Prompt (Coding Assistant)
         let systemPrompt = "You are VibeCoder, a world-class on-device coding assistant. Provide clean, efficient, and correct code. Use markdown code blocks with language tags."
 
+        // Inkling 2: one block per message; LLMBackend adds the thinking block from the current setting.
+        if isInkling {
+            return "__RAW_PROMPT__" + InklingFormat.conversation(
+                system: systemPrompt,
+                history: truncatedHistory.map { msg in
+                    let answer = msg.role == "user" ? msg.text : getDisplayContentWithoutThinking(msg.text)
+                    return (isUser: msg.role == "user", text: answer.isEmpty ? msg.text : answer)
+                },
+                current: currentFilePrompt)
+        }
+
         if isHarmonyModel {
             var harmonyParts: [String] = []
             harmonyParts.append("<|start|>system<|message|>\(systemPrompt)<|end|>")
@@ -6359,7 +6386,7 @@ struct VibeCoderScreen: View {
 
             parts.append("<|begin_of_text|>")
             let validRecipients = llm.enableThinking ? "\"self\", \"user\"" : "\"user\""
-            parts.append("<|start|>system<|message|>\(systemPrompt)\nKnowledge cutoff: 2026-01-04.\nCurrent date: \(dateFormatter.string(from: Date())).\n\nReasoning strength: high.\n\n# Valid recipients: \(validRecipients).<|eot|>")
+            parts.append("<|start|>system<|message|>\(systemPrompt)\nKnowledge cutoff: 2026-01-04.\nCurrent date: \(dateFormatter.string(from: Date())).\n\nReasoning strength: \(ThinkingLevels.museStrength).\n\n# Valid recipients: \(validRecipients).<|eot|>")
 
             for msg in truncatedHistory {
                 let rawText = msg.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -8028,6 +8055,149 @@ public struct MusicGeneratorScreen: View {
                     errorMessage = backend.errorMessage
                 }
             }
+        }
+    }
+}
+
+// MARK: - Text to Speech
+
+/// Reads pasted or typed text aloud with the same iOS system voice the other features use
+/// (`OnDeviceTtsManager`). The toolbar's settings button opens Settings, where the voice guidance lives.
+struct TextToSpeechScreen: View {
+    @EnvironmentObject var settings: AppSettings
+    @ObservedObject private var ttsManager = OnDeviceTtsManager.shared
+    @State private var inputText: String = ""
+
+    let onNavigateBack: () -> Void
+    let onNavigateToSettings: () -> Void
+
+    private static let speechKey = "text-to-speech"
+
+    private var isSpeaking: Bool { ttsManager.isSpeaking(key: Self.speechKey) }
+
+    private var hasText: Bool { !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var wordCount: Int {
+        var count = 0
+        inputText.enumerateSubstrings(in: inputText.startIndex..., options: [.byWords, .substringNotRequired]) { _, _, _, _ in
+            count += 1
+        }
+        return count
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Text(String(format: settings.localized("tts_word_count"), wordCount))
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+
+                    Spacer()
+
+                    Button {
+                        #if canImport(UIKit)
+                        if let clip = UIPasteboard.general.string, !clip.isEmpty {
+                            inputText += clip
+                        }
+                        #endif
+                    } label: {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 18, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .featureActionIconButtonStyle()
+                    .accessibilityLabel(settings.localized("tts_paste_button"))
+
+                    if !inputText.isEmpty {
+                        Button {
+                            inputText = ""
+                            ttsManager.stopIfMatching(key: Self.speechKey)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(width: 44, height: 44)
+                        }
+                        .featureActionIconButtonStyle()
+                        .accessibilityLabel(settings.localized("tts_clear_button"))
+                    }
+                }
+
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $inputText)
+                        .padding(8)
+                        .scrollContentBackground(.hidden)
+                        .background(Color.white.opacity(0.02))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .accessibilityIdentifier("tts_input")
+
+                    if inputText.isEmpty {
+                        Text(settings.localized("tts_input_hint"))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 16)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(maxHeight: .infinity)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 12)
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+            .padding(.horizontal)
+
+            Button {
+                dismissKeyboard()
+                ttsManager.toggleSpeaking(inputText, fallbackLanguage: settings.selectedLanguage, key: Self.speechKey)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
+                        .font(.system(size: 14, weight: .bold))
+                    Text(settings.localized(isSpeaking ? "tts_stop_button" : "tts_speak_button"))
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 52)
+            }
+            .foregroundStyle(.white)
+            .liquidGlassPrimaryButton(cornerRadius: 12)
+            .disabled(!isSpeaking && !hasText)
+            .accessibilityIdentifier("tts_speak")
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+        }
+        .padding(.top, 12)
+        .navigationTitle(settings.localized("feature_text_to_speech"))
+        .navigationBarTitleDisplayMode(.inline)
+        .apolloScreenBackground()
+        .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+        .apolloNavigationBackground()
+        .toolbar {
+            ToolbarItem(placement: .navigationBarLeading) {
+                Button {
+                    ttsManager.stopIfMatching(key: Self.speechKey)
+                    onNavigateBack()
+                } label: {
+                    Image(systemName: "arrow.left")
+                }
+            }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    ttsManager.stopIfMatching(key: Self.speechKey)
+                    onNavigateToSettings()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+            }
+        }
+        .onDisappear {
+            ttsManager.stopIfMatching(key: Self.speechKey)
         }
     }
 }

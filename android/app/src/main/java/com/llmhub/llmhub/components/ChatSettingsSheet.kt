@@ -20,6 +20,8 @@ import androidx.compose.ui.unit.dp
 import com.google.mediapipe.tasks.genai.llminference.LlmInference
 import com.llmhub.llmhub.R
 import com.llmhub.llmhub.data.LLMModel
+import com.llmhub.llmhub.data.isGemma4GgufThinking
+import com.llmhub.llmhub.data.isInkling2
 import com.llmhub.llmhub.data.GgufLayerLimits
 import com.llmhub.llmhub.data.ModelConfig
 import com.llmhub.llmhub.data.ModelPreferences
@@ -111,6 +113,7 @@ fun ChatSettingsSheet(
             selectedModel?.supportsGpu == true &&
                 !isPhi4Mini &&
                 selectedModel?.modelFormat == "gguf" &&
+                selectedModel?.isInkling2() != true && // no NPU path for Inkling 2 (see LlamaCppInferenceService)
                 com.llmhub.llmhub.data.DeviceInfo.isLlamaCppHexagonSupported()
         }
     }
@@ -145,7 +148,11 @@ fun ChatSettingsSheet(
     var disableVision by remember { mutableStateOf(isGemma3nModel) }
     var disableAudio by remember { mutableStateOf(isGemma3nModel) }
     var enableThinking by remember { mutableStateOf(true) }
+    var thinkingEffort by remember(selectedModel?.name) { mutableFloatStateOf(com.llmhub.llmhub.data.INKLING_DEFAULT_EFFORT) }
     var agentToolsEnabled by remember { mutableStateOf(true) }
+    var isMoeModel by remember(selectedModel?.name) { mutableStateOf(false) }
+    var flashStreaming by remember(selectedModel?.name) { mutableStateOf(true) }
+    var expertsNotOnNpu by remember(selectedModel?.name) { mutableStateOf(false) }
     var systemPromptText by remember { mutableStateOf("") }
 
     val selectedModelSupportsVisionInput by remember(selectedModel, context) {
@@ -165,7 +172,8 @@ fun ChatSettingsSheet(
                 model.name.contains("Reasoning", ignoreCase = true) ||
                 model.name.contains("gpt-oss", ignoreCase = true) ||
                 model.name.contains("gpt_oss", ignoreCase = true) ||
-                (model.name.contains("Gemma-4", ignoreCase = true) && model.modelFormat == "litertlm")
+                (model.name.contains("Gemma-4", ignoreCase = true) && model.modelFormat == "litertlm") ||
+                model.isGemma4GgufThinking()
             } == true
         }
     }
@@ -177,6 +185,7 @@ fun ChatSettingsSheet(
             val (layers, fileContext) = withContext(Dispatchers.IO) {
                 GgufLayerLimits.forModel(context, model) to GgufLayerLimits.contextForModel(context, model)
             }
+            isMoeModel = withContext(Dispatchers.IO) { GgufLayerLimits.isMoe(context, model) }
             gpuLayerLimit = layers ?: GgufLayerLimits.UNKNOWN
             ggufContextLimit = fileContext
             val newBaseCap = (fileContext ?: MediaPipeInferenceService.getMaxTokensForModelStatic(model)).coerceAtLeast(1)
@@ -209,7 +218,9 @@ fun ChatSettingsSheet(
                     disableAudio = saved.disableAudio
                     gpuLayers = saved.nGpuLayers.coerceIn(0, gpuLayerLimit)
                     enableThinking = saved.enableThinking
+                    thinkingEffort = saved.thinkingEffort
                     agentToolsEnabled = saved.agentToolsEnabled
+                    flashStreaming = saved.flashStreaming
                     systemPromptText = saved.systemPrompt
                 } else {
                     // Reset to defaults for new model
@@ -253,6 +264,8 @@ fun ChatSettingsSheet(
                 systemPromptText = ""
                 gpuLayers = gpuLayerLimit
             }
+            // After the saved flash streaming choice is restored, so the NPU check never acts on the default.
+            expertsNotOnNpu = withContext(Dispatchers.IO) { GgufLayerLimits.npuCannotStreamExperts(context, model) }
         }
     }
 
@@ -272,6 +285,16 @@ fun ChatSettingsSheet(
         }
         if (!canUseNpuForSelectedModel && useNpu) {
             useNpu = false
+        }
+    }
+
+    // The NPU is left out of the list for these experts with flash streaming on; a saved NPU choice moves to the CPU,
+    // which is where the engine streams them anyway.
+    LaunchedEffect(isMoeModel, flashStreaming, expertsNotOnNpu, useNpu) {
+        if (isMoeModel && flashStreaming && expertsNotOnNpu && useNpu) {
+            useGpu = false
+            useNpu = false
+            onBackendSelected(LlmInference.Backend.CPU, null)
         }
     }
 
@@ -526,7 +549,8 @@ fun ChatSettingsSheet(
                                     )
 
                                     // NPU option for GGUF on Qualcomm Hexagon
-                                    val showNpuOption = canUseNpuForSelectedModel
+                                    // Flash streaming reads the prompt on the NPU only when it can multiply by every expert type.
+                                    val showNpuOption = canUseNpuForSelectedModel && !(isMoeModel && flashStreaming && expertsNotOnNpu)
                                     if (showNpuOption) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.backend_npu)) },
@@ -589,6 +613,8 @@ fun ChatSettingsSheet(
                                                     nGpuLayers = gpuLayers,
                                                     enableThinking = enableThinking,
                                                     agentToolsEnabled = agentToolsEnabled,
+                                                    flashStreaming = flashStreaming,
+                                                    thinkingEffort = thinkingEffort,
                                                     systemPrompt = systemPromptText.trim(),
                                                     contextWindow = finalCtxWindow
                                                 )
@@ -784,7 +810,8 @@ fun ChatSettingsSheet(
                         }
                         
                         // GPU Layers (GGUF + GPU/NPU only)
-                        if (selectedModel?.modelFormat == "gguf" && (useGpu || useNpu)) {
+                        // A flash-streamed MoE model reads the prompt on the GPU/NPU and decodes on the CPU: no layers setting.
+                        if (selectedModel?.modelFormat == "gguf" && (useGpu || useNpu) && !(isMoeModel && flashStreaming)) {
                             Text(
                                 text = stringResource(R.string.gpu_layers_label, gpuLayers),
                                 style = MaterialTheme.typography.bodyMedium
@@ -860,8 +887,40 @@ fun ChatSettingsSheet(
                             }
                         }
 
+                        // Flash streaming (MoE GGUF only), saved at once so the next load reads it
+                        if (isMoeModel) {
+                            FlashStreamingSwitch(checked = flashStreaming) { enabled ->
+                                flashStreaming = enabled
+                                selectedModel?.let { m ->
+                                    scope.launch(Dispatchers.IO) {
+                                        try {
+                                            val cfg = (modelPrefs.getModelConfig(m.name)
+                                                ?: com.llmhub.llmhub.data.defaultConfigForModel(m)).copy(flashStreaming = enabled)
+                                            modelPrefs.setModelConfig(m.name, cfg)
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                        }
+
                         // Thinking toggle (visible for reasoning/thinking models and GPT-OSS Harmony)
-                        if (isThinkingOrHarmonyModel) {
+                        val thinkingLevels = com.llmhub.llmhub.data.ThinkingLevels.forModel(selectedModel)
+                        if (isThinkingOrHarmonyModel && thinkingLevels != null) {
+                            // A model with thinking levels (ThinkingLevels), saved at once so the next reply reads it
+                            ThinkingLevelRow(thinkingLevels, enableThinking, thinkingEffort) { enabled, effort ->
+                                enableThinking = enabled
+                                thinkingEffort = effort
+                                selectedModel?.let { m ->
+                                    scope.launch(Dispatchers.IO) {
+                                        try {
+                                            val cfg = (modelPrefs.getModelConfig(m.name)
+                                                ?: com.llmhub.llmhub.data.defaultConfigForModel(m)).copy(thinkingEffort = effort)
+                                            modelPrefs.setModelConfig(m.name, cfg)
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                        } else if (isThinkingOrHarmonyModel) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,

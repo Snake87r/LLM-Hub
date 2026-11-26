@@ -18,7 +18,14 @@ object DeviceInfo {
     fun init(context: Context) {
         hasVulkan12 = context.packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x402000)
     }
+    /**
+     * Unit tests only: the SoC to report instead of the device's. DownloadLinksExportTest sets it to list the
+     * download links of every chip. Always null in the app.
+     */
+    @JvmField @Volatile var socOverride: String? = null
+
     fun getDeviceSoc(): String {
+        socOverride?.let { return it }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             Build.SOC_MODEL
         } else {
@@ -64,6 +71,8 @@ object DeviceInfo {
         "SM8845" to "8gen5",  // Snapdragon 8 Gen 5
         "SM8850" to "8gen5",  // Snapdragon 8 Elite Gen 5
         "SM8850P" to "8gen5",
+        "SM8950" to "8gen6",  // Snapdragon 8 Elite Gen 6 (Hexagon v85, QAIRT soc_model 113)
+        "SM8975" to "8gen6",  // Snapdragon 8 Elite Extreme Gen 6 (Hexagon v85, soc_model 103)
         "SM7675" to "7gen4",  // Snapdragon 7 Gen 4
         "SM7675P" to "7gen4"
     )
@@ -73,16 +82,32 @@ object DeviceInfo {
         return chipsetModelSuffixes[soc] ?: if (soc.startsWith("SM")) "min" else null
     }
 
+    // Not 8gen6: WhisperKit's QNN 2.34 runtime has no Hexagon v85.
     fun isQualcommNpuSupported(): Boolean {
         return getChipsetSuffix() in setOf("888", "8gen1", "8gen2", "8gen3", "8gen4", "8gen5", "7gen4")
     }
 
-    /** llama.cpp b11179 ships Hexagon HTP kernels for v73/v75/v79/v81, not v69. */
+    /** llama.cpp b12631 ships Hexagon HTP kernels for v73/v75/v79/v81/v85 (SM8950 and SM8975, the 8 Elite Gen 6 chips, are v85), not v69. */
     fun isLlamaCppHexagonSupported(): Boolean = getDeviceSoc() in setOf(
         "SM8550", "SM8550P", "QCS8550", "QCM8550",
         "SM8650", "SM8650P", "SM8750", "SM8750P",
-        "SM8845", "SM8850", "SM8850P",
+        "SM8845", "SM8850", "SM8850P", "SM8950", "SM8975",
     )
+
+    /**
+     * Snapdragons where GGUF models run on the GPU: LlamaCppInferenceService uses the OpenCL backend only when the CPU
+     * also has ILRCPC (its packaged libggml-cpu needs it; otherwise GGUF falls back to the CPU). This reads the same
+     * HWCAP_ILRCPC bit from /proc/cpuinfo ("ilrcpc") so the model catalog can check it without loading llama.cpp.
+     */
+    fun isGgufGpuSupported(): Boolean = isSnapdragon() && hasIlrcpc
+
+    private val hasIlrcpc: Boolean by lazy {
+        runCatching {
+            java.io.File("/proc/cpuinfo").readLines()
+                .filter { it.startsWith("Features") }
+                .any { line -> line.substringAfter(':').split(' ').any { it == "ilrcpc" } }
+        }.getOrDefault(false)
+    }
 
     /**
      * llama.cpp Vulkan is unusable on Adreno drivers (Snapdragon uses OpenCL) and on drivers below
@@ -121,10 +146,14 @@ object DeviceInfo {
     fun getSdQnnPackageSuffix(): String {
         return when (getChipsetSuffix()) {
             "8gen1" -> "8gen1"
-            "8gen2", "8gen3", "8gen4", "8gen5" -> "8gen2"
+            // 8gen6 (v85) runs the 8gen2 context binaries through QAIRT 2.52 (SDBackendService).
+            "8gen2", "8gen3", "8gen4", "8gen5", "8gen6" -> "8gen2"
             else -> "min"
         }
     }
+
+    /** Hexagon v85 and newer: QNN 2.28 (assets/qnnlibs) cannot drive the HTP; QAIRT 2.52 can. */
+    fun needsQairtForQnn(): Boolean = getChipsetSuffix() == "8gen6"
 
     /**
      * Normalize chipset suffix specifically for Hugging Face upscaler models path.
@@ -137,7 +166,7 @@ object DeviceInfo {
             "8gen2" -> "8gen2"
             "8gen3" -> "8gen3"
             "8gen4" -> "8gen4"
-            "8gen5" -> "8gen2"
+            "8gen5", "8gen6" -> "8gen2"
             else -> "min"
         }
     }
@@ -184,6 +213,41 @@ object ModelData {
             supportsAudio = false,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
+            contextWindowSize = 0,
+            modelFormat = "tflite"
+        )
+    )
+
+    /**
+     * Object Eraser (image inpainting) models, run with LiteRT CompiledModel on the GPU with automatic CPU
+     * fallback (no NPU). Stored in files/inpaint_models/<safe name>/model.tflite (see InpaintModels).
+     */
+    val inpaintingModels = listOf(
+        LLMModel(
+            name = InpaintModels.MIGAN_NAME,
+            description = "MI-GAN 512 (Places2) object eraser powered by LiteRT. Fast fill for small objects, GPU with automatic CPU fallback. Works on all devices. ~16 MB download.",
+            url = "https://huggingface.co/litert-community/MI-GAN-512-Places2-LiteRT/resolve/179a35d8e8a518f6253f9c42fc9b412c6438cf7c/migan_fp16.tflite",
+            category = InpaintModels.CATEGORY,
+            sizeBytes = 16312640L,
+            source = "litert-community/MI-GAN-512-Places2-LiteRT (Picsart AI Research, MIT)",
+            supportsVision = false,
+            supportsAudio = false,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
+            contextWindowSize = 0,
+            modelFormat = "tflite"
+        ),
+        LLMModel(
+            name = InpaintModels.LAMA_NAME,
+            description = "Big LaMa 512 object eraser powered by LiteRT. Better fill for larger objects, GPU with automatic CPU fallback (slow on CPU). ~104 MB download.",
+            url = "https://huggingface.co/Dineshsoudagar/big-lama-512-LiteRT/resolve/32e8ffaa7149aa2d679e0f5bb821b41ece9b5a04/lama_512_fp16.tflite",
+            category = InpaintModels.CATEGORY,
+            sizeBytes = 104462512L,
+            source = "Dineshsoudagar/big-lama-512-LiteRT (Samsung AI Center LaMa, Apache-2.0)",
+            supportsVision = false,
+            supportsAudio = false,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
             contextWindowSize = 0,
             modelFormat = "tflite"
         )
@@ -1128,35 +1192,6 @@ object ModelData {
             modelFormat = "task"
         ),
 
-        // Llama-3.2 Models from vimal-yuvabe
-        LLMModel(
-            name = "Llama-3.2 1B (INT8)",
-            description = "Meta's Llama 3.2 1B model with INT8 quantization. Optimized for on-device inference. Ready to download from HuggingFace (2.01GB)",
-            url = "https://huggingface.co/vimal-yuvabe/llama-3.2-1b-tflite/resolve/main/llama-3.2-1b-q8.task?download=true",
-            category = "text",
-            sizeBytes = 2160086757L, // 2.01GB (actual size from HuggingFace)
-            source = "Meta via vimal-yuvabe",
-            supportsVision = false,
-            supportsGpu = false, // Llama models have GPU compatibility issues
-            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
-            contextWindowSize = 4096,
-            modelFormat = "task"
-        ),
-
-        LLMModel(
-            name = "Llama-3.2 3B (INT8)",
-            description = "Meta's Llama 3.2 3B model with INT8 quantization. Larger model for better performance. Ready to download from HuggingFace (5.11GB)",
-            url = "https://huggingface.co/vimal-yuvabe/llama-3.2-3b-tflite/resolve/main/llama-3.2-3B-q8.task?download=true",
-            category = "text",
-            sizeBytes = 5491473637L, // 5.11GB (actual size from HuggingFace)
-            source = "Meta via vimal-yuvabe",
-            supportsVision = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 6, recommendedRamGB = 8),
-            contextWindowSize = 4096,
-            modelFormat = "task"
-        ),
-
         // Llama-3.2 1B GGUF Models from bartowski
         LLMModel(
             name = "Llama-3.2 1B (IQ3_M)",
@@ -1809,19 +1844,6 @@ object ModelData {
             supportsVision = false,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 10),
-            contextWindowSize = 131072,
-            modelFormat = "gguf"
-        ),
-        LLMModel(
-            name = "Granite 4.0 H-Tiny (f16)",
-            description = "IBM Granite 4.0 H-Tiny with f16 (full precision). Maximum quality, largest size. 128k context. (13.9GB)",
-            url = "https://huggingface.co/ibm-granite/granite-4.0-h-tiny-GGUF/resolve/main/granite-4.0-h-tiny-f16.gguf?download=true",
-            category = "text",
-            sizeBytes = 13900000000L, // 13.9 GB
-            source = "IBM Granite",
-            supportsVision = false,
-            supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 14, recommendedRamGB = 16),
             contextWindowSize = 131072,
             modelFormat = "gguf"
         ),
@@ -2989,52 +3011,13 @@ object ModelData {
             modelFormat = "gguf"
         ),
 
-        // LFM2.5-24B-A2B Models (Unsloth GGUF - MoE reasoning, 24B total / 2B active params)
+        // LFM2.5-24B-A2B Models (LiquidAI GGUF - MoE reasoning, 24B total / 2B active params), pinned to the official repo
         LLMModel(
-            name = "LFM2.5-24B-A2B (UD-IQ2_XXS)",
-            description = "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-IQ2_XXS quantization. Smallest variant. Always thinks before answering. 131k context. (7.47GB)",
-            url = "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-IQ2_XXS.gguf?download=true",
+            name = "LFM2.5-24B-A2B (Q2_K_L)",
+            description = "Liquid's 24B parameter MoE reasoning model (2B active). Q2_K_L quantization-aware distilled (QAD) build: most expert weights Q2_K, some layers Q4_K. Smallest variant. Always thinks before answering. 131k context. (9.54GB)",
+            url = "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF/resolve/d790f111166905bfb36a81e12a403701ac23a1ca/LFM2.5-24B-A2B-QAD-Q2_K_L.gguf?download=true",
             category = "text",
-            sizeBytes = 7468302592L,
-            source = "LiquidAI",
-            supportsVision = false,
-            supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 10, recommendedRamGB = 12),
-            contextWindowSize = 131072,
-            modelFormat = "gguf"
-        ),
-        LLMModel(
-            name = "LFM2.5-24B-A2B (UD-IQ2_M)",
-            description = "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-IQ2_M quantization. Very compact variant. Always thinks before answering. 131k context. (7.54GB)",
-            url = "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-IQ2_M.gguf?download=true",
-            category = "text",
-            sizeBytes = 7535313152L,
-            source = "LiquidAI",
-            supportsVision = false,
-            supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 10, recommendedRamGB = 12),
-            contextWindowSize = 131072,
-            modelFormat = "gguf"
-        ),
-        LLMModel(
-            name = "LFM2.5-24B-A2B (UD-Q2_K_XL)",
-            description = "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-Q2_K_XL quantization. Compact variant. Always thinks before answering. 131k context. (8.04GB)",
-            url = "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-Q2_K_XL.gguf?download=true",
-            category = "text",
-            sizeBytes = 8042561760L,
-            source = "LiquidAI",
-            supportsVision = false,
-            supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 10, recommendedRamGB = 12),
-            contextWindowSize = 131072,
-            modelFormat = "gguf"
-        ),
-        LLMModel(
-            name = "LFM2.5-24B-A2B (UD-IQ3_XXS)",
-            description = "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-IQ3_XXS quantization. Balanced variant. Always thinks before answering. 131k context. (8.96GB)",
-            url = "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-IQ3_XXS.gguf?download=true",
-            category = "text",
-            sizeBytes = 8959328480L,
+            sizeBytes = 9535455392L,
             source = "LiquidAI",
             supportsVision = false,
             supportsGpu = true,
@@ -3043,15 +3026,15 @@ object ModelData {
             modelFormat = "gguf"
         ),
         LLMModel(
-            name = "LFM2.5-24B-A2B (UD-Q3_K_XL)",
-            description = "Liquid's 24B parameter MoE reasoning model (2B active). Unsloth Dynamic UD-Q3_K_XL quantization. Best quality of the low-bit variants. Always thinks before answering. 131k context. (10.95GB)",
-            url = "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/faa77113e93335b63423e9e8d33395f86eaf8946/LFM2.5-24B-A2B-UD-Q3_K_XL.gguf?download=true",
+            name = "LFM2.5-24B-A2B (Q4_0)",
+            description = "Liquid's 24B parameter MoE reasoning model (2B active). Q4_0 quantization-aware distilled (QAD) build. Always thinks before answering. 131k context. (13.58GB)",
+            url = "https://huggingface.co/LiquidAI/LFM2.5-24B-A2B-GGUF/resolve/d790f111166905bfb36a81e12a403701ac23a1ca/LFM2.5-24B-A2B-QAD-Q4_0.gguf?download=true",
             category = "text",
-            sizeBytes = 10947100928L,
+            sizeBytes = 13578190880L,
             source = "LiquidAI",
             supportsVision = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 13, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 18),
             contextWindowSize = 131072,
             modelFormat = "gguf"
         ),
@@ -3409,6 +3392,39 @@ object ModelData {
             requirements = ModelRequirements(minRamGB = 1, recommendedRamGB = 2),
             contextWindowSize = 0,
             modelFormat = "gguf"
+        ),
+
+        // Aion 1.0 Instruct 2.3B (Microsoft, MIT; `aion` architecture from the local llama.cpp patch, see
+        // llama.cpp/LLMHUB_VERSION.md). Converted to Q4_0 from the Hugging Face weights; hosted in a public mirror.
+        LLMModel(
+            name = "Aion 1.0 Instruct 2.3B (Q4_0)",
+            description = "Microsoft's Aion 1.0 Instruct 2.3B, the small model built for on-device use in Windows. Q4_0 quantization, matching the block-32 int4 it was trained for. 32k context. MIT license. (1.40GB)",
+            url = "https://huggingface.co/timmyboy26/aion-1.0-instruct-2.3b-q4_0-gguf/resolve/b783c0eec446e1c4f02b60d2ca7a6e60e0533d7f/Aion-1.0-Instruct-2.3B-Q4_0.gguf?download=true",
+            category = "text",
+            sizeBytes = 1401770144L,
+            source = "Microsoft",
+            supportsVision = false,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        // The same model as LiteRT-LM int8 (litert-torch export, stock LiteRT-LM, no runtime patch). Its embedded chat
+        // template also accepts list-of-parts content. The KV cache is fixed at 4,096 tokens and there is no MTP drafter.
+        // GPU was killed for memory on 4-6 GB phones in Device Farm, hence 8 GB.
+        LLMModel(
+            name = "Aion 1.0 Instruct 2.3B (LiteRT-LM)",
+            description = "Microsoft's Aion 1.0 Instruct 2.3B, the small model built for on-device use in Windows, in LiteRT-LM format. INT8 quantization, runs on CPU and GPU. 4k context. MIT license. (2.33GB)",
+            url = "https://huggingface.co/timmyboy26/aion-1.0-instruct-2.3b-litert-lm/resolve/98f0ae6116bcdbff88044551d8bca77d9765c97a/Aion-1.0-Instruct-2.3B_q8_ekv4096.litertlm?download=true",
+            category = "text",
+            sizeBytes = 2333097680L,
+            source = "Microsoft",
+            supportsVision = false,
+            supportsGpu = true,
+            supportsMtp = false,
+            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            contextWindowSize = 4096,
+            modelFormat = "litertlm"
         ),
 
         // LFM3 VL 2B Models (Vision-Language GGUF, lfm3 architecture + lfm3vl projector; images only, no video in llama.cpp yet)
@@ -4070,7 +4086,7 @@ object ModelData {
             modelFormat = "gguf"
         ),
 
-        // Gemma-4 26B-A4B GGUF Models (unsloth) — under 12GB variants only
+        // Gemma-4 26B-A4B GGUF Models (unsloth under 12GB, plus Google's QAT Q4_0)
         LLMModel(
             name = "Gemma-4 26B-A4B (UD-IQ2_XXS, GGUF)",
             description = "Google Gemma-4 26B-A4B UD-IQ2_XXS GGUF. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~9.24 GB download.",
@@ -4080,6 +4096,7 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -4094,6 +4111,7 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -4108,6 +4126,7 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -4122,6 +4141,7 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -4136,6 +4156,24 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        // Google's quantization-aware-trained Q4_0: every expert is Q4_0, which the Snapdragon NPU can multiply,
+        // so flash streaming can read the prompt on the NPU (the unsloth IQ2/IQ3 experts above cannot).
+        LLMModel(
+            name = "Gemma-4 26B-A4B (QAT Q4_0, GGUF)",
+            description = "Google's official quantization-aware trained Gemma-4 26B-A4B Q4_0 GGUF, close to full-precision quality. Supports text + vision — download the Vision Projector (mmproj) to enable image input. ~14.44 GB download.",
+            url = "https://huggingface.co/google/gemma-4-26B-A4B-it-qat-q4_0-gguf/resolve/d1c082be9cf3c8a514acf63b8761f4b41935842e/gemma-4-26B_q4_0-it.gguf",
+            category = "multimodal",
+            sizeBytes = 14439363584L,
+            source = "Google",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -4184,6 +4222,159 @@ object ModelData {
             modelFormat = "gguf"
         ),
 
+        // Inkling 2 Mini (Thinking Machines; 26.2B MoE, 3.4B active, middle layers looped 3x), unsloth's mainline-layout
+        // GGUFs (Mainline_Support, llama.cpp inkling2_loop). Image input uses ggml-org's Q8_0 vision projector entry
+        // below, half the size of unsloth's F16 one.
+        LLMModel(
+            name = "Inkling-2-Mini (UD-IQ1_S, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-IQ1_S GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~7.76 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ1_S.gguf_file",
+            category = "multimodal",
+            sizeBytes = 7764293056L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (UD-IQ1_M, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-IQ1_M GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~8.02 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ1_M.gguf_file",
+            category = "multimodal",
+            sizeBytes = 8024442304L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (UD-IQ2_XXS, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-IQ2_XXS GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~8.49 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ2_XXS.gguf_file",
+            category = "multimodal",
+            sizeBytes = 8486237632L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (UD-Q2_K_XL, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-Q2_K_XL GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~9.14 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-Q2_K_XL.gguf_file",
+            category = "multimodal",
+            sizeBytes = 9138716608L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (UD-IQ3_XXS, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-IQ3_XXS GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~11.66 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ3_XXS.gguf_file",
+            category = "multimodal",
+            sizeBytes = 11663310784L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (UD-Q3_K_XL, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-Q3_K_XL GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~13.63 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-Q3_K_XL.gguf_file",
+            category = "multimodal",
+            sizeBytes = 13631779296L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (UD-IQ4_XS, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-IQ4_XS GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~15.73 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-IQ4_XS.gguf_file",
+            category = "multimodal",
+            sizeBytes = 15733756512L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (UD-Q4_K_M, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-Q4_K_M GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~16.61 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file",
+            category = "multimodal",
+            sizeBytes = 16610544608L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (UD-Q4_K_XL, GGUF)",
+            description = "Thinking Machines' Inkling 2 Mini UD-Q4_K_XL GGUF: a 26B mixture-of-experts model (3.4B active) that thinks before answering, with text + vision. Download the Vision Projector to enable image input. ~17.63 GB download.",
+            url = "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/45fd08764f2b0bf16b03a5483a80e5c7aaec8772/Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file",
+            category = "multimodal",
+            sizeBytes = 17629760736L,
+            source = "Thinking Machines via unsloth",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "Inkling-2-Mini (Vision Projector, Q8_0)",
+            description = "Vision Projector (mmproj) required to enable image input for Inkling 2 Mini GGUF models. Q8_0 variant from ggml-org. ~0.35 GB download.",
+            url = "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/e8a2cecf0e78914f07cc27b9be711a9b2c7561d9/mmproj-Inkling-2-Mini-Q8_0.gguf",
+            category = "multimodal",
+            sizeBytes = 345910944L,
+            source = "Thinking Machines via ggml-org",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 1, recommendedRamGB = 2),
+            contextWindowSize = 0,
+            modelFormat = "gguf"
+        ),
+
         // Gemma-4 31B GGUF Models (unsloth) — under 12GB variants only
         LLMModel(
             name = "Gemma-4 31B (UD-IQ2_XXS, GGUF)",
@@ -4194,6 +4385,7 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -4208,6 +4400,7 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -4222,6 +4415,7 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -4236,6 +4430,7 @@ object ModelData {
             source = "Google via unsloth",
             supportsVision = true,
             supportsAudio = false,
+            supportsThinking = true,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
             contextWindowSize = 32768,
@@ -5422,6 +5617,92 @@ object ModelData {
                 "https://huggingface.co/jegly/noise/resolve/43a3e8771f62bfc9257276c7e2adee9c76d601dd/t5gemma_enc_int8.tflite",
                 "https://huggingface.co/jegly/noise/resolve/43a3e8771f62bfc9257276c7e2adee9c76d601dd/tokenizer.model"
             )
+        ),
+        // Stable Audio 3, Stability AI's official LiteRT rung builds (see StableAudio3). Each bundle is its
+        // int8 DiT, the int8 SAME-S decoder, the fp16 T5Gemma encoder and the SentencePiece tokenizer.
+        // sizeBytes = the sum of the four files at this commit.
+        stableAudio3Model(
+            name = "Stable Audio 3 Small Music",
+            description = "Stability AI's Stable Audio 3 small music model. Any length up to 2 minutes, runs on the CPU. Stability AI Community License. Pinned to commit 30cb264. ~1.2 GB download.",
+            ditPath = "tflite/sa3-sm-music/dit_w8a8.tflite",
+            sizeBytes = 1201501987L,
+            minRamGB = 4
+        ),
+        stableAudio3Model(
+            name = "Stable Audio 3 Small SFX",
+            description = "Stability AI's Stable Audio 3 small sound effects model. Any length up to 2 minutes, runs on the CPU. Stability AI Community License. Pinned to commit 30cb264. ~1.2 GB download.",
+            ditPath = "tflite/sa3-sm-sfx/dit_w8a8.tflite",
+            sizeBytes = 1201501987L,
+            minRamGB = 4
+        ),
+        stableAudio3Model(
+            name = "Stable Audio 3 Medium",
+            description = "Stability AI's Stable Audio 3 medium model for higher quality music and sound. Any length up to 6 minutes, runs on the CPU. Stability AI Community License. Pinned to commit 30cb264. ~2.3 GB download.",
+            ditPath = "tflite/sa3-m/dit_w8a8.tflite",
+            sizeBytes = 2329860291L,
+            minRamGB = 6
+        )
+    ) + magentaRealtimeModels()
+
+    private const val MAGENTA_RT2_REPO =
+        "https://huggingface.co/a8nova/adreno-llms-weights/resolve/7a5f7a1d4fe10589d4b7984b6161591065902707/magenta-realtime-2"
+
+    /**
+     * Magenta RealTime 2 Small through the adreno-llms OpenCL engine (see MagentaRealtime), on the Snapdragons where
+     * GGUF models run on the GPU (DeviceInfo.isGgufGpuSupported). Live
+     * generation is offered where it runs faster than playback; other chips generate first, then play. Weights: Google DeepMind, CC BY 4.0, converted by adreno-llms (public
+     * mirror pinned to a commit). sizeBytes = the sum of the files at this commit.
+     */
+    private fun magentaRealtimeModels(): List<LLMModel> {
+        if (!DeviceInfo.isGgufGpuSupported()) return emptyList()
+        val live = MagentaRealtime.isLiveSupported()
+        return listOf(
+            LLMModel(
+                name = MagentaRealtime.MODEL_NAME,
+                description = if (live) {
+                    "Google DeepMind's Magenta RealTime 2 (230M) for live music that keeps playing as it is generated, steered by your prompt, also with the screen locked. Runs on the GPU. Weights CC BY 4.0, engine by adreno-llms. ~0.9 GB download."
+                } else {
+                    "Google DeepMind's Magenta RealTime 2 (230M) music generation on the GPU. Live generation needs a Snapdragon 8 Elite Gen 5 or newer; on this phone the clip is generated first, then played. Weights CC BY 4.0, engine by adreno-llms. ~0.9 GB download."
+                },
+                url = "$MAGENTA_RT2_REPO/model.fp16.bin",
+                category = "music_generation",
+                sizeBytes = 864048877L,
+                source = "Google DeepMind (adreno-llms build)",
+                supportsVision = false,
+                supportsAudio = true,
+                supportsGpu = true,
+                requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+                contextWindowSize = 0,
+                modelFormat = "bin",
+                additionalFiles = listOf(
+                    "model.fp16.meta.json", "model.codec.f32.bin", "model.codec.f32.idx", "model.codec.f32.meta.json",
+                    "musiccoca.fp16.bin", "musiccoca.fp16.meta.json", "musiccoca_spm.bin", "istft_window.bin",
+                    "optest_input.bin", "optest_source.bin"
+                ).map { "$MAGENTA_RT2_REPO/$it" }
+            )
+        )
+    }
+
+    private const val SA3_REPO =
+        "https://huggingface.co/stabilityai/stable-audio-3-optimized/resolve/30cb2644da54bfa63275d1bc7f1fa67fc718680f"
+
+    private fun stableAudio3Model(name: String, description: String, ditPath: String, sizeBytes: Long, minRamGB: Int) = LLMModel(
+        name = name,
+        description = description,
+        url = "$SA3_REPO/$ditPath",
+        category = "music_generation",
+        sizeBytes = sizeBytes,
+        source = "Stability AI via HuggingFace",
+        supportsVision = false,
+        supportsAudio = true,
+        supportsGpu = false,
+        requirements = ModelRequirements(minRamGB = minRamGB, recommendedRamGB = minRamGB + 2),
+        contextWindowSize = 0,
+        modelFormat = "tflite",
+        additionalFiles = listOf(
+            "$SA3_REPO/tflite/same-s/dec_w8a8.tflite",
+            "$SA3_REPO/tflite/t5gemma/encoder_fp16.tflite",
+            "$SA3_REPO/tokenizer.model"
         )
     )
 
@@ -5473,7 +5754,7 @@ object ModelData {
 
     // QNN context binaries for the Hexagon NPU, built by android/tools/ltxv_qnn (QAIRT 2.50).
     private const val LTXV_QNN_REPO =
-        "https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN/resolve/fc8e5ed0f1f2877ab58ab1ee1db262e77a5506f6"
+        "https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN/resolve/41d27dca075e2b2e0d916b064a8f2293e0d7de97"
 
     private const val LTXV_T5_SIZE = 2896123072L
     private const val LTXV_VAE_GGUF_SIZE = 2493868876L
@@ -5526,12 +5807,18 @@ object ModelData {
         LtxvNpuBuild("Snapdragon 8 Elite Gen 5", "v81", setOf("SM8850", "SM8850P"), "768x512x25", listOf(
             "ltxv_chunk0.bin" to 589058912L, "ltxv_chunk1.bin" to 545005472L, "ltxv_chunk2.bin" to 545009568L,
             "ltxv_chunk3.bin" to 547479880L, "ltxv_vae_768x512x25.bin" to 712386616L
+        )),
+        // Compiled with QAIRT 2.52 (soc_model 103) from the same quantized graphs as v81.
+        // SM8950 (8 Elite Gen 6) shares Hexagon v85 with SM8975 (8 Elite Extreme Gen 6), so it runs the same binaries.
+        LtxvNpuBuild("Snapdragon 8 Elite Gen 6, 8 Elite Extreme Gen 6", "v85", setOf("SM8950", "SM8975"), "768x512x25", listOf(
+            "ltxv_chunk0.bin" to 619474944L, "ltxv_chunk1.bin" to 554983424L, "ltxv_chunk2.bin" to 554983424L,
+            "ltxv_chunk3.bin" to 557658112L, "ltxv_vae_768x512x25.bin" to 709554176L
         ))
     )
 
     // Debug builds only: `adb shell setprop debug.llmhub.soc SM8735` offers another SoC's NPU build,
     // so a build for a chip without a test device can be run on a compatible one (same Hexagon arch).
-    private fun ltxvSocForMatching(): String {
+    internal fun socForMatching(): String {
         if (com.llmhub.llmhub.BuildConfig.DEBUG) {
             val forced = runCatching {
                 Class.forName("android.os.SystemProperties").getMethod("get", String::class.java)
@@ -5543,7 +5830,7 @@ object ModelData {
     }
 
     private fun ltxvNpuModels(): List<LLMModel> {
-        val soc = ltxvSocForMatching()
+        val soc = socForMatching()
         return ltxvNpuBuilds.filter { soc in it.socs }.map { build ->
             val npuBytes = build.files.sumOf { it.second }
             val (w, h, f) = build.shape.split("x")
@@ -5590,7 +5877,7 @@ object ModelData {
     )
 
     private fun sdLiteRtNpuModels(): List<LLMModel> {
-        val soc = ltxvSocForMatching()
+        val soc = socForMatching()
         return sdLiteRtNpuBuilds.filter { soc in it.socs }.map { build ->
             LLMModel(
                 name = "Stable Diffusion 1.5 (NPU ${build.chip.removePrefix("Google ")})",
@@ -5615,7 +5902,7 @@ object ModelData {
 
     /** The Parakeet NPU build for this device's chip, when one works on it. */
     private fun parakeetNpuModels(): List<LLMModel> {
-        val build = AsrModels.parakeetNpuBuild(ltxvSocForMatching()) ?: return emptyList()
+        val build = AsrModels.parakeetNpuBuild(socForMatching()) ?: return emptyList()
         return listOf(
             LLMModel(
                 name = build.name,
@@ -5774,7 +6061,10 @@ object ModelData {
                 model.url.contains("embeddinggemma-2-text-270m_")
             )
 
-    val models: List<LLMModel> = baseModels + embeddingGemma2Models + upscalerModels + ttsModels + musicGenerationModels + videoGenerationModels + sdLiteRtNpuModels() + parakeetNpuModels() + (if (DeviceInfo.getChipsetSuffix() in setOf("8gen3", "8gen4", "8gen5")) sdxlModels else emptyList())
+    val models: List<LLMModel> = (baseModels + embeddingGemma2Models + upscalerModels + inpaintingModels + ttsModels + musicGenerationModels + videoGenerationModels + sdLiteRtNpuModels() + parakeetNpuModels() + (if (DeviceInfo.getChipsetSuffix() in setOf("8gen3", "8gen4", "8gen5", "8gen6")) sdxlModels else emptyList()))
+        // QNN image models and upscalers need a Hexagon NPU: MediaTek, Exynos and Tensor phones would download a
+        // Snapdragon package that cannot run.
+        .filter { DeviceInfo.isSnapdragon() || it.modelFormat !in setOf("qnn_npu", "upscaler_bin") }
 
 
     /**
@@ -5791,23 +6081,15 @@ object ModelData {
         val file = java.io.File(modelPathOrName)
         val folderName = file.name.lowercase().replace("_", " ").trim()
         
-        // Find matching predefined model (ignoring case, spaces, and NPU/CPU suffixes)
-        val matchedModel = models.find { model ->
-            val normalizedPredefined = model.name.lowercase()
-                .replace("(npu)", "")
-                .replace("(cpu)", "")
-                .replace(" ", "")
-                .trim()
-            val normalizedFolder = folderName
-                .replace("(npu)", "")
-                .replace("(cpu)", "")
-                .replace(" ", "")
-                .trim()
-            
-            normalizedPredefined == normalizedFolder || 
-            normalizedFolder.contains(normalizedPredefined) ||
-            normalizedPredefined.contains(normalizedFolder)
-        }
+        // Find matching predefined model (ignoring case, spaces, and NPU/CPU suffixes). An exact match wins over a
+        // partial one: "Dreamshaper (NPU)" (SDXL) must not resolve to "DreamShaper V8 (NPU - 8gen2)" (SD 1.5).
+        fun normalize(name: String) = name.lowercase().replace("(npu)", "").replace("(cpu)", "").replace(" ", "").trim()
+        val normalizedFolder = normalize(folderName)
+        val matchedModel = models.find { normalize(it.name) == normalizedFolder }
+            ?: models.find { model ->
+                val normalizedPredefined = normalize(model.name)
+                normalizedFolder.contains(normalizedPredefined) || normalizedPredefined.contains(normalizedFolder)
+            }
         
         if (matchedModel != null) {
             return matchedModel.url.lowercase().contains(keyword)

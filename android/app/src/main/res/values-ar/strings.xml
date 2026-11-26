@@ -405,6 +405,14 @@
     <string name="enable_vision">تفعيل الرؤية (دعم الصور)</string>
     <string name="enable_audio">تفعيل الصوت (إدخال صوتي)</string>
     <string name="enable_thinking">تفعيل التفكير</string>
+    <string name="thinking_level">مستوى التفكير</string>
+    <string name="thinking_level_off">إيقاف</string>
+    <string name="thinking_level_none">بلا</string>
+    <string name="thinking_level_minimal">أدنى</string>
+    <string name="thinking_level_low">منخفض</string>
+    <string name="thinking_level_medium">متوسط</string>
+    <string name="thinking_level_high">مرتفع</string>
+    <string name="thinking_level_max">أقصى</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 لأداء أكثر استقرارًا على أجهزة 7-8GB، فكّر في تعطيل الصوت لتوفير ذاكرة GPU. عادةً ما تكون الرؤية أكثر استقرارًا.</string>
 
     <!-- General performance tip for all devices -->
@@ -804,6 +812,8 @@
 
     <string name="gpu_layers_label">GPU Layers: %1$d</string>
     <string name="gpu_layers_hint">Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers</string>
+    <string name="flash_streaming_title">البث من وحدة التخزين</string>
+    <string name="flash_streaming_hint">يساعد على تشغيل نماذج MoE الأكبر من الذاكرة.</string>
 
     <!-- Premium / IAP -->
     <string name="premium_title">LLM Hub Premium مدى الحياة</string>
@@ -998,11 +1008,11 @@
     <string name="hf_token_title">رمز Hugging Face</string>
     <string name="hf_token_subtitle">رمز وصول شخصي لتنزيل النماذج</string>
     <string name="hf_token_dialog_title">رمز وصول Hugging Face</string>
-    <string name="hf_token_explanation">إذا تعذر استخدام الرمز الافتراضي أو تجاوز حد الاستخدام، أو لتنزيل النماذج التي تتطلب موافقة على الترخيص، أدخل رمز القراءة الشخصي الخاص بك من huggingface.co/settings/tokens.</string>
+    <string name="hf_token_explanation">اختياري. أدخل رمز القراءة الشخصي من huggingface.co/settings/tokens إذا واجهت التنزيلات حدودًا للمعدل أو تطلب النموذج قبول ترخيص.</string>
     <string name="hf_token_placeholder">أدخل الرمز الشخصي (hf_...)</string>
-    <string name="hf_token_using_default">استخدام الرمز الافتراضي</string>
+    <string name="hf_token_using_default">لم يتم تعيين رمز</string>
     <string name="hf_token_custom_active">الرمز المخصص مفعّل</string>
-    <string name="hf_token_clear">إعادة الضبط للافتراضي</string>
+    <string name="hf_token_clear">إزالة الرمز</string>
     <string name="gguf_vulkan_setting">واجهة GPU لنماذج GGUF</string>
     <string name="crash_recovery_title">أُغلق التطبيق بشكل غير متوقع</string>
     <string name="crash_recovery_message">جرّب تحميل نموذج أصغر أو استخدام المعالج المركزي.</string>
@@ -1187,4 +1197,50 @@
     <string name="litert_tts_model_unavailable">نموذج النطق هذا غير متاح. أكمل تنزيله أو اختر محرك تحويل نص إلى كلام آخر من الإعدادات.</string>
     <string name="litert_tts_speech_failed">تعذّر توليد الكلام. اختر صوتًا آخر أو محرك تحويل نص إلى كلام آخر من الإعدادات.</string>
     <string name="model_system_managed">يديره النظام</string>
+    <string name="rag_threshold_title">حد المطابقة</string>
+    <string name="rag_threshold_subtitle">مدى تطابق الذاكرة والمستندات مع رسالتك حتى تُستخدم. القيمة الأقل تجد نتائج أكثر، والأعلى أكثر صرامة.</string>
+    <string name="rag_threshold_reset">إعادة إلى القيم الافتراضية</string>
+    <string name="rag_threshold_similarity_alone">التشابه الكافي وحده للمطابقة</string>
+    <string name="rag_threshold_similarity_with_overlap">التشابه عند تطابق الكلمات أيضًا</string>
+    <string name="rag_threshold_overlap">نسبة تطابق الكلمات المطلوبة</string>
+    <string name="rag_threshold_high_similarity">تشابه عالٍ</string>
+    <string name="rag_threshold_high_overlap">نسبة تطابق الكلمات المطلوبة عند التشابه العالي</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">تعديل</string>
+    <string name="prompt_template">قالب التوجيه</string>
+    <string name="edit_prompt_template">تعديل قالب التوجيه</string>
+    <string name="prompt_template_none">بلا (افتراضي)</string>
+    <string name="prompt_template_hint">استخدم {{SYSTEM}}، {{USER}}، {{ASSISTANT}} كعناصر نائبة</string>
+    <string name="feature_image_inpainting">ممحاة العناصر</string>
+    <string name="feature_image_inpainting_desc">أزل العناصر غير المرغوب فيها من صورك</string>
+    <string name="premium_feature_inpainting">ممحاة العناصر – أزل العناصر غير المرغوب فيها من صورك على جهازك</string>
+    <string name="image_inpainting_models_title">نماذج ممحاة العناصر</string>
+    <string name="image_inpainting_models_description">نماذج ذكاء اصطناعي تزيل العناصر من الصور وتكمل الخلفية. السريع مناسب للعناصر الصغيرة، وHD للعناصر الأكبر (GPU مع الرجوع إلى CPU عند الحاجة).</string>
+    <string name="image_inpainting_download_model">نزّل نموذج ممحاة</string>
+    <string name="image_inpainting_download_model_desc">نزّل السريع (MI-GAN) أو HD (LaMa) لمسح العناصر من صورك. تتم المعالجة بالكامل على جهازك.</string>
+    <string name="image_inpainting_pick_photo">انقر لاختيار صورة</string>
+    <string name="image_inpainting_change_photo">اختر صورة أخرى</string>
+    <string name="image_inpainting_paint_hint">لوّن فوق ما تريد إزالته. استخدم إصبعين للتكبير.</string>
+    <string name="image_inpainting_brush_size">حجم الفرشاة</string>
+    <string name="image_inpainting_undo">تراجع</string>
+    <string name="image_inpainting_clear">مسح الكل</string>
+    <string name="image_inpainting_erase">امسح</string>
+    <string name="image_inpainting_erasing">جارٍ المسح %1$d من %2$d…</string>
+    <string name="image_inpainting_cpu_note">يعمل على CPU، وقد يستغرق ذلك بعض الوقت.</string>
+    <string name="image_inpainting_compare">اضغط مطولًا للمقارنة</string>
+    <string name="image_inpainting_before">قبل</string>
+    <string name="image_inpainting_save">حفظ</string>
+    <string name="image_inpainting_share">مشاركة</string>
+    <string name="image_inpainting_saved">تم الحفظ في المعرض</string>
+    <string name="image_inpainting_save_failed">تعذّر حفظ الصورة</string>
+    <string name="image_inpainting_share_failed">تعذّرت مشاركة الصورة</string>
+    <string name="image_inpainting_failed">فشل المسح: %1$s</string>
+    <string name="image_inpainting_open_failed">تعذّر فتح هذه الصورة</string>
+    <string name="music_live_generation">التوليد المباشر</string>
+    <string name="music_unlimited_duration">مدة غير محدودة</string>
+    <string name="music_locked_screen_supported">يدعم إنشاء الموسيقى وتشغيلها أثناء قفل الشاشة.</string>
+    <string name="music_stop_generation">إيقاف التوليد</string>
+    <string name="music_live_pause">إيقاف مؤقت</string>
+    <string name="music_live_resume">استئناف</string>
 </resources>

@@ -32,6 +32,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -48,7 +49,9 @@ import com.llmhub.llmhub.R
 import com.llmhub.llmhub.data.DeviceInfo
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.GgufLayerLimits
+import com.llmhub.llmhub.data.isGemma4GgufThinking
 import com.llmhub.llmhub.data.isLfm3
+import com.llmhub.llmhub.data.isInkling2
 import com.llmhub.llmhub.data.ModelConfig
 import com.llmhub.llmhub.data.ModelPreferences
 import com.llmhub.llmhub.data.hasDownloadedVisionProjector
@@ -115,6 +118,7 @@ fun FeatureModelSettingsSheet(
             selectedModel?.supportsGpu == true &&
                 !isPhi4Mini &&
                 selectedModel?.modelFormat == "gguf" &&
+                selectedModel?.isInkling2() != true && // no NPU path for Inkling 2 (see LlamaCppInferenceService)
                 DeviceInfo.isLlamaCppHexagonSupported()
         }
     }
@@ -138,6 +142,10 @@ fun FeatureModelSettingsSheet(
     var gpuLayers by remember { mutableStateOf(999) }
     var gpuLayerLimit by remember { mutableIntStateOf(GgufLayerLimits.UNKNOWN) }
     var enableThinking by remember { mutableStateOf(true) }
+    var thinkingEffort by remember(selectedModel?.name) { mutableFloatStateOf(com.llmhub.llmhub.data.INKLING_DEFAULT_EFFORT) }
+    var isMoeModel by remember(selectedModel?.name) { mutableStateOf(false) }
+    var flashStreaming by remember(selectedModel?.name) { mutableStateOf(true) }
+    var expertsNotOnNpu by remember(selectedModel?.name) { mutableStateOf(false) }
 
     LaunchedEffect(selectedModel?.name) {
         selectedModel?.let { model ->
@@ -145,6 +153,7 @@ fun FeatureModelSettingsSheet(
             val (layers, fileContext) = withContext(Dispatchers.IO) {
                 GgufLayerLimits.forModel(context, model) to GgufLayerLimits.contextForModel(context, model)
             }
+            isMoeModel = withContext(Dispatchers.IO) { GgufLayerLimits.isMoe(context, model) }
             gpuLayerLimit = layers ?: GgufLayerLimits.UNKNOWN
             ggufContextLimit = fileContext
             if (fileContext != null) {
@@ -155,6 +164,8 @@ fun FeatureModelSettingsSheet(
             if (saved != null) {
                 gpuLayers = saved.nGpuLayers.coerceIn(0, gpuLayerLimit)
                 enableThinking = saved.enableThinking
+                thinkingEffort = saved.thinkingEffort
+                flashStreaming = saved.flashStreaming
                 if (currentlyLoadedModel?.name != model.name) {
                     useGpu = saved.backend == "GPU"
                     useNpu = saved.backend == "GPU" && saved.deviceId == "dev0"
@@ -168,6 +179,8 @@ fun FeatureModelSettingsSheet(
             }
             // The saved per-model config belongs to AI Chat, where LFM3 thinks by default.
             if (model.isLfm3()) enableThinking = lfm3Thinking(model)
+            // After the saved flash streaming choice is restored, so the NPU check never acts on the default.
+            expertsNotOnNpu = withContext(Dispatchers.IO) { GgufLayerLimits.npuCannotStreamExperts(context, model) }
         }
     }
 
@@ -182,7 +195,7 @@ fun FeatureModelSettingsSheet(
                 return@derivedStateOf false
             }
             if (name.contains("gemma-4") || name.contains("gemma 4") || name.contains("gemma_4")) {
-                return@derivedStateOf model.modelFormat == "litertlm"
+                return@derivedStateOf model.modelFormat == "litertlm" || model.isGemma4GgufThinking()
             }
             if (name.contains("muse glimmer") || name.contains("muse-glimmer")) {
                 return@derivedStateOf false
@@ -233,6 +246,16 @@ fun FeatureModelSettingsSheet(
         }
         if (!canUseNpuForSelectedModel && useNpu) {
             useNpu = false
+        }
+    }
+
+    // The NPU is left out of the list for these experts with flash streaming on; a saved NPU choice moves to the CPU,
+    // which is where the engine streams them anyway.
+    LaunchedEffect(isMoeModel, flashStreaming, expertsNotOnNpu, useNpu) {
+        if (isMoeModel && flashStreaming && expertsNotOnNpu && useNpu) {
+            useGpu = false
+            useNpu = false
+            onBackendSelected(LlmInference.Backend.CPU, null)
         }
     }
 
@@ -426,7 +449,8 @@ fun FeatureModelSettingsSheet(
                                         }
                                     )
 
-                                    val showNpuOption = canUseNpuForSelectedModel
+                                    // Flash streaming reads the prompt on the NPU only when it can multiply by every expert type.
+                                    val showNpuOption = canUseNpuForSelectedModel && !(isMoeModel && flashStreaming && expertsNotOnNpu)
                                     if (showNpuOption) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(R.string.backend_npu)) },
@@ -478,6 +502,7 @@ fun FeatureModelSettingsSheet(
                                                     backend = backend?.name,
                                                     deviceId = deviceId,
                                                     nGpuLayers = gpuLayers,
+                                                    flashStreaming = flashStreaming,
                                                     // LFM3's feature choice is kept by the feature, not in AI Chat's config
                                                     enableThinking = if (model.isLfm3()) base.enableThinking else enableThinking
                                                 )
@@ -588,7 +613,8 @@ fun FeatureModelSettingsSheet(
                         }
 
                         // GPU Layers (GGUF + GPU/NPU only)
-                        if (selectedModel?.modelFormat == "gguf" && (useGpu || useNpu)) {
+                        // A flash-streamed MoE model reads the prompt on the GPU/NPU and decodes on the CPU: no layers setting.
+                        if (selectedModel?.modelFormat == "gguf" && (useGpu || useNpu) && !(isMoeModel && flashStreaming)) {
                             Text(
                                 text = stringResource(R.string.gpu_layers_label, gpuLayers),
                                 style = MaterialTheme.typography.bodyMedium
@@ -616,8 +642,42 @@ fun FeatureModelSettingsSheet(
                             }
                         }
 
+                        // Flash streaming (MoE GGUF only), saved at once so the next load reads it
+                        if (isMoeModel) {
+                            FlashStreamingSwitch(checked = flashStreaming) { enabled ->
+                                flashStreaming = enabled
+                                selectedModel?.let { m ->
+                                    scope.launch(Dispatchers.IO) {
+                                        try {
+                                            val cfg = (modelPrefs.getModelConfig(m.name)
+                                                ?: com.llmhub.llmhub.data.defaultConfigForModel(m)).copy(flashStreaming = enabled)
+                                            modelPrefs.setModelConfig(m.name, cfg)
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+
                         // Thinking toggle (show only for thinking/reasoning models)
-                        if (isThinkingOrHarmonyModel) {
+                        val thinkingLevels = com.llmhub.llmhub.data.ThinkingLevels.forModel(selectedModel)
+                        if (isThinkingOrHarmonyModel && thinkingLevels != null) {
+                            // A model with thinking levels (ThinkingLevels): the level is saved at once
+                            ThinkingLevelRow(thinkingLevels, enableThinking, thinkingEffort) { enabled, effort ->
+                                enableThinking = enabled
+                                thinkingEffort = effort
+                                selectedModel?.let { m ->
+                                    scope.launch(Dispatchers.IO) {
+                                        try {
+                                            val cfg = (modelPrefs.getModelConfig(m.name)
+                                                ?: com.llmhub.llmhub.data.defaultConfigForModel(m)).copy(thinkingEffort = effort)
+                                            modelPrefs.setModelConfig(m.name, cfg)
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(16.dp))
+                        } else if (isThinkingOrHarmonyModel) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -641,4 +701,74 @@ fun FeatureModelSettingsSheet(
             }
         }
     }
+}
+
+/** The MoE flash streaming switch with its explanation, shared by the model settings sheets. */
+@Composable
+internal fun FlashStreamingSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(
+                text = stringResource(R.string.flash_streaming_title),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                text = stringResource(R.string.flash_streaming_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/**
+ * The flash streaming switch for screens without their own model config state: shown only for a MoE GGUF,
+ * reading and saving the model's saved config itself.
+ */
+@Composable
+internal fun FlashStreamingModelSwitch(model: LLMModel?, state: FlashStreamingState = rememberFlashStreamingState(model)) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    if (model == null || !state.isMoe) return
+    FlashStreamingSwitch(checked = state.enabled) { value ->
+        state.enabled = value
+        scope.launch(Dispatchers.IO) {
+            try {
+                val prefs = ModelPreferences(context)
+                val cfg = (prefs.getModelConfig(model.name)
+                    ?: com.llmhub.llmhub.data.defaultConfigForModel(model)).copy(flashStreaming = value)
+                prefs.setModelConfig(model.name, cfg)
+            } catch (_: Exception) {}
+        }
+    }
+}
+
+/** Whether a model is a MoE GGUF and has flash streaming on (its saved config), for screens that show the switch. */
+class FlashStreamingState {
+    var isMoe by mutableStateOf(false)
+    var enabled by mutableStateOf(true)
+    /** An expert weight type is one the NPU cannot multiply by (GGUF header). */
+    var expertsNotOnNpu by mutableStateOf(false)
+    /** Flash streaming will be used: the prompt runs on the GPU/NPU, decode on the CPU, and no layers setting applies. */
+    val active: Boolean get() = isMoe && enabled
+    /** The NPU option is left out: flash streaming could not read the prompt with these experts on it. */
+    val npuHidden: Boolean get() = active && expertsNotOnNpu
+}
+
+@Composable
+internal fun rememberFlashStreamingState(model: LLMModel?): FlashStreamingState {
+    val context = LocalContext.current
+    val state = remember(model?.name) { FlashStreamingState() }
+    LaunchedEffect(model?.name) {
+        if (model == null) return@LaunchedEffect
+        state.isMoe = withContext(Dispatchers.IO) { GgufLayerLimits.isMoe(context, model) }
+        state.enabled = ModelPreferences(context).getModelConfig(model.name)?.flashStreaming ?: true
+        state.expertsNotOnNpu = state.isMoe && withContext(Dispatchers.IO) { GgufLayerLimits.npuCannotStreamExperts(context, model) }
+    }
+    return state
 }

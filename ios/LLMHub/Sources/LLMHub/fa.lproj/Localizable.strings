@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "ذخیره و گفتگو";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "استریم از حافظه داخلی";
+"flash_streaming_hint" = "به بارگذاری مدل‌های MoE بزرگ‌تر از رم کمک می‌کند.";
 "premium_title" = "LLM Hub Premium مادام‌العمر";
 "premium_subtitle" = "تجربه کامل را باز کنید";
 "premium_feature_vibe_coder" = "VibeCoder – مولد کد هوش مصنوعی";
@@ -901,11 +903,11 @@
 "hf_token_title" = "توکن Hugging Face";
 "hf_token_subtitle" = "توکن دسترسی شخصی برای دانلود مدل‌ها";
 "hf_token_dialog_title" = "توکن دسترسی Hugging Face";
-"hf_token_explanation" = "اگر توکن پیش‌فرض کار نکرد، به محدودیت نرخ رسید یا هنگام دانلود مدل‌های دارای مجوز تایید شده، توکن خواندن شخصی خود را از huggingface.co/settings/tokens وارد کنید.";
+"hf_token_explanation" = "اختیاری. اگر دانلودها به محدودیت سرعت خوردند یا مدلی پذیرش مجوز را لازم دارد، توکن خواندن شخصی خود را از huggingface.co/settings/tokens وارد کنید.";
 "hf_token_placeholder" = "وارد کردن توکن شخصی (hf_...)";
-"hf_token_using_default" = "در حال استفاده از توکن پیش‌فرض";
+"hf_token_using_default" = "توکنی تنظیم نشده";
 "hf_token_custom_active" = "توکن سفارشی فعال است";
-"hf_token_clear" = "بازنشانی به پیش‌فرض";
+"hf_token_clear" = "حذف توکن";
 
 /* Edit Prompt Template */
 "edit" = "ویرایش";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA: فایل SafeTensors یا ‎.ckpt متعلق به Draw Things. رمزگذارها و VAE: فایل ‎.ckpt سازگار با Draw Things. امبدینگ‌ها: SafeTensors. ابتدا مدل سازگار را انتخاب کنید.";
 "image_extras_android_help" = "LoRA، رد کردن لایه‌های CLIP و رمزگذارهای سفارشی به چک‌پوینت GGUF یا SafeTensors واردشده نیاز دارند. وزن‌های QNN/MNN ثابت‌اند. LoRA و امبدینگ‌ها: SafeTensors.";
 "image_extras_import_location" = "چک‌پوینت‌ها، LoRAها، رمزگذارها و فهرست‌های پرامپت را از %1$@ ← %2$@ وارد کنید.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "آستانه تطابق";
+"rag_threshold_subtitle" = "میزان تطابق لازم حافظه و اسناد با پیام شما برای استفاده. مقدار کمتر موارد بیشتری پیدا می‌کند و مقدار بیشتر سخت‌گیرانه‌تر است.";
+"rag_threshold_reset" = "بازنشانی به پیش‌فرض‌ها";
+"rag_threshold_similarity_alone" = "شباهتی که به‌تنهایی کافی است";
+"rag_threshold_similarity_with_overlap" = "شباهت وقتی واژه‌ها هم مشترک باشند";
+"rag_threshold_overlap" = "میزان واژه‌های مشترک لازم";
+"thinking_level" = "سطح تفکر";
+"thinking_level_off" = "خاموش";
+"thinking_level_none" = "هیچ";
+"thinking_level_minimal" = "حداقل";
+"thinking_level_low" = "کم";
+"thinking_level_medium" = "متوسط";
+"thinking_level_high" = "زیاد";
+"thinking_level_max" = "حداکثر";
+
+// Text to Speech
+"feature_text_to_speech" = "تبدیل متن به گفتار";
+"feature_text_to_speech_desc" = "هر متنی را با صداهای دستگاهتان بلند بخوانید";
+"tts_input_hint" = "متن را اینجا وارد یا پیست کنید...";
+"tts_speak_button" = "بخوان";
+"tts_stop_button" = "توقف خواندن";
+"tts_paste_button" = "جای‌گذاری متن";
+"tts_clear_button" = "پاک‌سازی";
+"tts_word_count" = "%d کلمه";

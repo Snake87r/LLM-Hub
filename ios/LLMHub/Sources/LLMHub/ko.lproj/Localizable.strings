@@ -695,6 +695,8 @@
 "creator_save_and_chat" = "저장 및 채팅";
 "gpu_layers_label" = "GPU Layers: %1$d";
 "gpu_layers_hint" = "Layers offloaded to GPU/NPU. 0 = CPU only, 999 = all layers";
+"flash_streaming_title" = "저장소 스트리밍";
+"flash_streaming_hint" = "RAM보다 큰 MoE 모델을 불러올 수 있게 합니다.";
 "premium_title" = "LLM Hub 프리미엄 평생";
 "premium_subtitle" = "전체 기능을 잠금 해제하세요";
 "premium_feature_vibe_coder" = "VibeCoder – AI 코드 생성기";
@@ -901,11 +903,11 @@
 "hf_token_title" = "Hugging Face 토큰";
 "hf_token_subtitle" = "모델 다운로드를 위한 개인 액세스 토큰";
 "hf_token_dialog_title" = "Hugging Face 액세스 토큰";
-"hf_token_explanation" = "기본 토큰이 실패하거나 요청 한도에 도달한 경우, 또는 라이선스 승인이 필요한 모델을 다운로드하려면 huggingface.co/settings/tokens에서 발급받은 개인 읽기 토큰을 입력하세요.";
+"hf_token_explanation" = "선택 사항입니다. 다운로드가 속도 제한에 걸리거나 라이선스 동의가 필요한 모델이라면 huggingface.co/settings/tokens에서 받은 개인 읽기 토큰을 입력하세요.";
 "hf_token_placeholder" = "개인 토큰 입력 (hf_...)";
-"hf_token_using_default" = "기본 토큰 사용 중";
+"hf_token_using_default" = "설정된 토큰 없음";
 "hf_token_custom_active" = "사용자 지정 토큰 활성";
-"hf_token_clear" = "기본값으로 재설정";
+"hf_token_clear" = "토큰 삭제";
 
 /* Edit Prompt Template */
 "edit" = "편집";
@@ -997,3 +999,29 @@
 "image_extras_ios_help" = "LoRA: SafeTensors 또는 Draw Things .ckpt. 인코더/VAE: 호환되는 Draw Things .ckpt. 임베딩: SafeTensors. 먼저 호환되는 모델을 선택하세요.";
 "image_extras_android_help" = "LoRA, CLIP 스킵, 인코더 변경에는 가져온 GGUF/SafeTensors 체크포인트가 필요합니다. QNN/MNN 가중치는 고정되어 있습니다. LoRA/임베딩: SafeTensors.";
 "image_extras_import_location" = "체크포인트, LoRA, 인코더, 프롬프트 목록은 %1$@ → %2$@에서 가져옵니다.";
+
+/* RAG matching thresholds */
+"rag_threshold_title" = "일치 임계값";
+"rag_threshold_subtitle" = "메모리와 문서가 사용되려면 메시지와 얼마나 일치해야 하는지 정합니다. 낮을수록 더 많이 찾고, 높을수록 더 엄격합니다.";
+"rag_threshold_reset" = "기본값으로 재설정";
+"rag_threshold_similarity_alone" = "단독으로 일치하는 유사도";
+"rag_threshold_similarity_with_overlap" = "단어도 겹칠 때의 유사도";
+"rag_threshold_overlap" = "필요한 단어 겹침";
+"thinking_level" = "사고 수준";
+"thinking_level_off" = "끔";
+"thinking_level_none" = "없음";
+"thinking_level_minimal" = "최소";
+"thinking_level_low" = "낮음";
+"thinking_level_medium" = "보통";
+"thinking_level_high" = "높음";
+"thinking_level_max" = "최대";
+
+// Text to Speech
+"feature_text_to_speech" = "텍스트 음성 변환";
+"feature_text_to_speech_desc" = "기기 음성으로 어떤 텍스트든 소리 내어 읽어 줍니다";
+"tts_input_hint" = "여기에 텍스트를 입력하거나 붙여넣으세요...";
+"tts_speak_button" = "소리 내어 읽기";
+"tts_stop_button" = "읽기 중지";
+"tts_paste_button" = "텍스트 붙여넣기";
+"tts_clear_button" = "지우기";
+"tts_word_count" = "%d 단어";

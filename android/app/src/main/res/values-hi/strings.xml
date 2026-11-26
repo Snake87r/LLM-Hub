@@ -439,6 +439,14 @@
     <string name="enable_vision">विज़न सक्षम करें (छवि सहायता)</string>
     <string name="enable_audio">ऑडियो सक्षम करें (आवाज़ इनपुट)</string>
     <string name="enable_thinking">सोचना सक्षम करें</string>
+    <string name="thinking_level">सोचने का स्तर</string>
+    <string name="thinking_level_off">बंद</string>
+    <string name="thinking_level_none">कोई नहीं</string>
+    <string name="thinking_level_minimal">न्यूनतम</string>
+    <string name="thinking_level_low">कम</string>
+    <string name="thinking_level_medium">मध्यम</string>
+    <string name="thinking_level_high">उच्च</string>
+    <string name="thinking_level_max">अधिकतम</string>
     <string name="gemma3n_e4b_modality_suggestion">💡 7-8GB उपकरणों पर स्थिर प्रदर्शन के लिए, GPU मेमोरी बचाने के लिए ऑडियो को अक्षम करने पर विचार करें। विज़न आम तौर पर अधिक स्थिर है।</string>
     
     <!-- General performance tip for all devices -->
@@ -787,6 +795,8 @@
     <string name="backend_npu">NPU (Hexagon)</string>
     <string name="gpu_layers_label">GPU लेयर्स: %1$d</string>
     <string name="gpu_layers_hint">GPU/NPU पर ऑफलोड की गई लेयर्स। 0 = केवल CPU, 999 = सभी लेयर्स</string>
+    <string name="flash_streaming_title">स्टोरेज से स्ट्रीमिंग</string>
+    <string name="flash_streaming_hint">RAM से बड़े MoE मॉडल लोड करने में मदद करता है।</string>
     <string name="thinking_toggle_label">सोचना सक्षम करें</string>
     <string name="gpu_not_supported">इस मॉडल द्वारा GPU समर्थित नहीं है</string>
     <string name="load_model">मॉडल लोड करें</string>
@@ -1024,11 +1034,11 @@
     <string name="hf_token_title">Hugging Face टोकन</string>
     <string name="hf_token_subtitle">मॉडल डाउनलोड के लिए व्यक्तिगत एक्सेस टोकन</string>
     <string name="hf_token_dialog_title">Hugging Face एक्सेस टोकन</string>
-    <string name="hf_token_explanation">यदि डिफ़ॉल्ट टोकन विफल होता है, सीमा समाप्त होती है, या लाइसेंस-स्वीकृत मॉडल डाउनलोड करने के लिए, huggingface.co/settings/tokens से अपना व्यक्तिगत रीड टोकन दर्ज करें।</string>
+    <string name="hf_token_explanation">वैकल्पिक। अगर डाउनलोड रेट लिमिट से रुकें या किसी मॉडल के लिए लाइसेंस स्वीकार करना ज़रूरी हो, तो huggingface.co/settings/tokens से अपना निजी रीड टोकन डालें।</string>
     <string name="hf_token_placeholder">व्यक्तिगत टोकन दर्ज करें (hf_...)</string>
-    <string name="hf_token_using_default">डिफ़ॉल्ट टोकन का उपयोग हो रहा है</string>
+    <string name="hf_token_using_default">कोई टोकन सेट नहीं है</string>
     <string name="hf_token_custom_active">कस्टम टोकन सक्रिय है</string>
-    <string name="hf_token_clear">डिफ़ॉल्ट पर रीसेट करें</string>
+    <string name="hf_token_clear">टोकन हटाएं</string>
     <string name="gguf_vulkan_setting">GGUF GPU बैकएंड</string>
     <string name="crash_recovery_title">ऐप अचानक बंद हो गया</string>
     <string name="crash_recovery_message">छोटा मॉडल लोड करें या CPU का इस्तेमाल करें।</string>
@@ -1213,4 +1223,50 @@
     <string name="litert_tts_model_unavailable">यह स्पीच मॉडल उपलब्ध नहीं है। इसका डाउनलोड पूरा करें या सेटिंग्स में कोई दूसरा TTS इंजन चुनें।</string>
     <string name="litert_tts_speech_failed">स्पीच जनरेट नहीं हो सकी। सेटिंग्स में कोई दूसरी आवाज़ या TTS इंजन चुनें।</string>
     <string name="model_system_managed">सिस्टम द्वारा प्रबंधित</string>
+    <string name="rag_threshold_title">मिलान सीमा</string>
+    <string name="rag_threshold_subtitle">मेमोरी और दस्तावेज़ों को इस्तेमाल होने के लिए आपके संदेश से कितना मेल खाना चाहिए। कम मान ज़्यादा ढूँढता है, ज़्यादा मान सख़्त है।</string>
+    <string name="rag_threshold_reset">डिफ़ॉल्ट पर रीसेट करें</string>
+    <string name="rag_threshold_similarity_alone">अकेले मिलान के लिए समानता</string>
+    <string name="rag_threshold_similarity_with_overlap">जब शब्द भी मेल खाएँ तब समानता</string>
+    <string name="rag_threshold_overlap">ज़रूरी शब्द मेल</string>
+    <string name="rag_threshold_high_similarity">उच्च समानता</string>
+    <string name="rag_threshold_high_overlap">उच्च समानता पर ज़रूरी शब्द मेल</string>
+
+    <!-- Imported model prompt template -->
+    <string name="edit">संपादित करें</string>
+    <string name="prompt_template">प्रॉम्प्ट टेम्पलेट</string>
+    <string name="edit_prompt_template">प्रॉम्प्ट टेम्पलेट संपादित करें</string>
+    <string name="prompt_template_none">कोई नहीं (डिफ़ॉल्ट)</string>
+    <string name="prompt_template_hint">प्लेसहोल्डर के रूप में {{SYSTEM}}, {{USER}}, {{ASSISTANT}} का उपयोग करें</string>
+    <string name="feature_image_inpainting">ऑब्जेक्ट इरेज़र</string>
+    <string name="feature_image_inpainting_desc">अपनी फ़ोटो से अनचाही चीज़ें हटाएं</string>
+    <string name="premium_feature_inpainting">ऑब्जेक्ट इरेज़र – डिवाइस पर ही फ़ोटो से अनचाही चीज़ें हटाएं</string>
+    <string name="image_inpainting_models_title">ऑब्जेक्ट इरेज़र मॉडल</string>
+    <string name="image_inpainting_models_description">AI मॉडल जो फ़ोटो से चीज़ें हटाकर बैकग्राउंड भर देते हैं। छोटी चीज़ों के लिए क्विक और बड़ी चीज़ों के लिए HD बेहतर है (GPU, ज़रूरत पड़ने पर CPU)।</string>
+    <string name="image_inpainting_download_model">इरेज़र मॉडल डाउनलोड करें</string>
+    <string name="image_inpainting_download_model_desc">फ़ोटो से चीज़ें मिटाने के लिए क्विक (MI-GAN) या HD (LaMa) डाउनलोड करें। सब कुछ आपके डिवाइस पर ही चलता है।</string>
+    <string name="image_inpainting_pick_photo">फ़ोटो चुनने के लिए टैप करें</string>
+    <string name="image_inpainting_change_photo">दूसरी फ़ोटो चुनें</string>
+    <string name="image_inpainting_paint_hint">जो हटाना है, उस पर ब्रश चलाएं। ज़ूम करने के लिए दो उंगलियों से पिंच करें।</string>
+    <string name="image_inpainting_brush_size">ब्रश का आकार</string>
+    <string name="image_inpainting_undo">पहले जैसा करें</string>
+    <string name="image_inpainting_clear">सब साफ़ करें</string>
+    <string name="image_inpainting_erase">मिटाएं</string>
+    <string name="image_inpainting_erasing">मिटाया जा रहा है %1$d/%2$d…</string>
+    <string name="image_inpainting_cpu_note">CPU पर चल रहा है। इसमें थोड़ा समय लग सकता है।</string>
+    <string name="image_inpainting_compare">तुलना के लिए दबाकर रखें</string>
+    <string name="image_inpainting_before">पहले</string>
+    <string name="image_inpainting_save">सेव करें</string>
+    <string name="image_inpainting_share">शेयर करें</string>
+    <string name="image_inpainting_saved">गैलरी में सेव हो गई</string>
+    <string name="image_inpainting_save_failed">इमेज सेव नहीं हो सकी</string>
+    <string name="image_inpainting_share_failed">इमेज शेयर नहीं हो सकी</string>
+    <string name="image_inpainting_failed">मिटाना विफल रहा: %1$s</string>
+    <string name="image_inpainting_open_failed">यह फ़ोटो खुल नहीं सकी</string>
+    <string name="music_live_generation">लाइव जनरेशन</string>
+    <string name="music_unlimited_duration">असीमित अवधि</string>
+    <string name="music_locked_screen_supported">स्क्रीन लॉक होने पर भी संगीत बनाने और चलाने की सुविधा उपलब्ध है।</string>
+    <string name="music_stop_generation">जनरेशन रोकें</string>
+    <string name="music_live_pause">रोकें</string>
+    <string name="music_live_resume">फिर से चलाएं</string>
 </resources>
