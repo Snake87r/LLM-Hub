@@ -415,10 +415,10 @@
     <string name="thinking_level_medium">Moyen</string>
     <string name="thinking_level_high">Élevé</string>
     <string name="thinking_level_max">Maximal</string>
-    <string name="gemma3n_e4b_modality_suggestion">💡 Pour des performances stables sur les appareils 7-8Go, envisagez de désactiver l\'audio pour économiser la mémoire GPU. La vision est généralement plus stable.</string>
+    <string name="gemma3n_e4b_modality_suggestion">Pour des performances stables sur les appareils 7-8Go, envisagez de désactiver l\'audio pour économiser la mémoire GPU. La vision est généralement plus stable.</string>
     
     <!-- General performance tip for all devices -->
-    <string name="gemma3n_performance_tip">💡 Si vous rencontrez des plantages ou de faibles performances en raison de limitations de RAM, essayez de passer au backend CPU ou de désactiver les fonctionnalités de vision/audio.</string>
+    <string name="gemma3n_performance_tip">Si vous rencontrez des plantages ou de faibles performances en raison de limitations de RAM, essayez de passer au backend CPU ou de désactiver les fonctionnalités de vision/audio.</string>
     
     <!-- External Model Import -->
     <string name="import_external_model">Importer Modèle Externe</string>
@@ -1231,4 +1231,6 @@
     <string name="music_live_resume">Reprendre</string>
     <string name="live_transcription">Transcription en direct</string>
     <string name="live_transcription_desc">Le texte s\'affiche pendant que vous parlez</string>
+    <string name="mtp_label">Accélération MTP</string>
+    <string name="mtp_description">La prédiction multi-jetons propose plusieurs jetons à la fois pour des réponses plus rapides. Désactivez-la si les réponses deviennent plus lentes sur votre appareil.</string>
 </resources>

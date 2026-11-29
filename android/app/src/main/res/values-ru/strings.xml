@@ -394,10 +394,10 @@
     <string name="thinking_level_medium">Средний</string>
     <string name="thinking_level_high">Высокий</string>
     <string name="thinking_level_max">Максимальный</string>
-    <string name="gemma3n_e4b_modality_suggestion">💡 Для стабильной работы на устройствах 7-8ГБ, рассмотрите отключение аудио для экономии памяти GPU. Зрение обычно более стабильно.</string>
+    <string name="gemma3n_e4b_modality_suggestion">Для стабильной работы на устройствах 7-8ГБ, рассмотрите отключение аудио для экономии памяти GPU. Зрение обычно более стабильно.</string>
     
     <!-- General performance tip for all devices -->
-    <string name="gemma3n_performance_tip">💡 Если вы сталкиваетесь с сбоями или низкой производительностью из-за ограничений RAM, попробуйте переключиться на CPU бэкенд или отключить функции зрения/аудио.</string>
+    <string name="gemma3n_performance_tip">Если вы сталкиваетесь с сбоями или низкой производительностью из-за ограничений RAM, попробуйте переключиться на CPU бэкенд или отключить функции зрения/аудио.</string>
     <string name="reset_to_defaults">Сбросить</string>
     
     <!-- External Model Import -->
@@ -1217,4 +1217,6 @@
     <string name="music_live_resume">Продолжить</string>
     <string name="live_transcription">Транскрипция в реальном времени</string>
     <string name="live_transcription_desc">Текст появляется во время речи</string>
+    <string name="mtp_label">Ускорение MTP</string>
+    <string name="mtp_description">Предсказание нескольких токенов генерирует несколько токенов сразу, чтобы ответы приходили быстрее. Отключите, если на вашем устройстве ответы стали медленнее.</string>
 </resources>
