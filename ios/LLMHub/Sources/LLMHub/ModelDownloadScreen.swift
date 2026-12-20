@@ -37,12 +37,19 @@ class ModelDownloadViewModel: ObservableObject {
     @Published var models: [AIModel] = ModelData.models
     @Published var selectedCategory: ModelCategory = .multimodal
     @Published var searchText: String = ""
-    @Published var downloadStates: [String: DownloadState] = [:]
+    @Published var downloadStates: [String: DownloadState] = [:] {
+        didSet { saveDownloadedRecordIfChanged() }
+    }
+    /// The ids of downloaded models, saved so the app knows what it has without checking files. Written whenever a
+    /// model finishes downloading, is deleted or imported; read at launch instead of checking every catalog model.
+    private static let downloadedRecordKey = "ios_downloaded_model_ids_v1"
+    private var savedDownloadedRecord: Set<String>?
+    private var isRestoringStates = false
     @Published var expandedModelId: String? = nil
     @Published var expandedFamilyTitle: String? = nil
     private let pendingDownloadsKey = "ios_pending_model_download_ids"
 
-    private func legacyModelDirectory(for model: AIModel) -> URL? {
+    nonisolated private func legacyModelDirectory(for model: AIModel) -> URL? {
         guard let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
         return documentsDir.appendingPathComponent("models").appendingPathComponent(model.id)
     }
@@ -50,12 +57,12 @@ class ModelDownloadViewModel: ObservableObject {
     private func destinationDirectory(for model: AIModel) throws -> URL {
         if model.modelFormat == .drawthings {
             // Use Application Support/Models — survives Xcode reinstalls on physical device
-            return ModelZoo.persistentModelsDirectory()
+            return ModelStorage.root
         }
         return try SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: model.inferenceFramework)
     }
 
-    private func requiredFilesExist(in directory: URL, for model: AIModel) -> (allExist: Bool, totalBytes: Int64) {
+    nonisolated private func requiredFilesExist(in directory: URL, for model: AIModel) -> (allExist: Bool, totalBytes: Int64) {
         if model.modelFormat == .drawthings {
             let allFiles: [String]
             if let specification = ModelZoo.specificationForModel(model.id) {
@@ -102,7 +109,7 @@ class ModelDownloadViewModel: ObservableObject {
         return (allExist, totalLocalBytes)
     }
 
-    private func verifiedInstallMarkerExists(in directory: URL, for model: AIModel) -> Bool {
+    nonisolated private func verifiedInstallMarkerExists(in directory: URL, for model: AIModel) -> Bool {
         if model.modelFormat == .drawthings {
             let allFiles: [String]
             if let specification = ModelZoo.specificationForModel(model.id) {
@@ -164,11 +171,6 @@ class ModelDownloadViewModel: ObservableObject {
     // MARK: - Imported models persistence
     private let importedModelsKey = "imported_models_ios"
 
-    static var importedModelsDirectory: URL? {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("ImportedModels", isDirectory: true)
-    }
-
     static func customModelDirectory(for modelId: String) -> URL {
         (try? SimplifiedFileManager.shared.getModelFolderURL(modelId: modelId, framework: .llamaCpp))
             ?? FileManager.default.temporaryDirectory.appendingPathComponent(modelId, isDirectory: true)
@@ -176,6 +178,10 @@ class ModelDownloadViewModel: ObservableObject {
 
     private static func migrateCustomModelIntoAppStorage(_ model: AIModel) -> AIModel {
         guard model.source == "Custom" else { return model }
+        // A Hugging Face import keeps its download links: its files download into the model's folder, where the file
+        // lookups find them. Rewriting the link to a local path made an unfinished download fail on relaunch
+        // ("unsupported URL"), so it could never be resumed.
+        if model.url.hasPrefix("http://") || model.url.hasPrefix("https://") { return model }
 
         let destinationDir = customModelDirectory(for: model.id)
         try? FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
@@ -211,6 +217,7 @@ class ModelDownloadViewModel: ObservableObject {
     }
 
     init() {
+        isRestoringStates = true
         // Initialize with default states for built-in models
         for model in ModelData.models {
             downloadStates[model.id] = .notDownloaded
@@ -219,8 +226,61 @@ class ModelDownloadViewModel: ObservableObject {
         // Load custom imported models and mark them as downloaded
         loadImportedModels()
 
-        refreshStatuses()
+        let record = UserDefaults.standard.stringArray(forKey: Self.downloadedRecordKey)
+        if let record {
+            restoreStates(fromRecord: record)
+        }
+        isRestoringStates = false
+        if record == nil {
+            // Once, on the first launch with this version: build the record from the files. Saved even when no
+            // state changed (nothing downloaded), so the check is not repeated.
+            refreshStatuses()
+            saveDownloadedRecordIfChanged()
+        }
         resumePendingDownloads()
+    }
+
+    private func restoreStates(fromRecord record: [String]) {
+        var states = downloadStates
+        // Imported models were just set from their files (importedState): the record must not mark an import whose
+        // download was cut off as downloaded again.
+        let importedIDs = Set(models.filter { $0.source == "Custom" }.map(\.id))
+        for id in record where states[id] != nil && !importedIDs.contains(id) {
+            states[id] = .downloaded
+        }
+        // A download that was running when the app closed is resumed by resumePendingDownloads.
+        for id in loadPendingDownloadIDs() where states[id] != nil && states[id] != .downloaded {
+            states[id] = .paused
+        }
+        downloadStates = states
+        savedDownloadedRecord = Set(downloadStates.compactMap { $0.value == .downloaded ? $0.key : nil })
+    }
+
+    private func saveDownloadedRecordIfChanged() {
+        guard !isRestoringStates else { return }
+        let downloaded = Set(downloadStates.compactMap { $0.value == .downloaded ? $0.key : nil })
+        guard downloaded != savedDownloadedRecord else { return }
+        savedDownloadedRecord = downloaded
+        UserDefaults.standard.set(downloaded.sorted(), forKey: Self.downloadedRecordKey)
+    }
+
+    /// Settings > Sync downloaded models: checks every catalog model's files again, off the main thread, and updates
+    /// the saved record (for files added or removed outside the app). Returns how many models are downloaded.
+    func syncWithFiles() async -> Int {
+        let scanned = models.filter { $0.source != "Custom" }
+        let statuses = await Task.detached(priority: .userInitiated) { [self] in
+            var statuses: [String: LocalModelStatus] = [:]
+            for model in scanned { statuses[model.id] = self.localStatus(for: model) }
+            return statuses
+        }.value
+        applyStatuses(statuses, for: scanned)
+        return downloadStates.values.filter { $0 == .downloaded }.count
+    }
+
+    /// Checks one model's files (after its download finishes or it is added), not the whole catalog.
+    func refreshStatus(for model: AIModel) {
+        guard model.source != "Custom" else { return }
+        applyStatuses([model.id: localStatus(for: model)], for: [model])
     }
 
     // MARK: - Import External Model
@@ -231,7 +291,11 @@ class ModelDownloadViewModel: ObservableObject {
     func addExternalModel(_ model: AIModel) -> Bool {
         guard !models.contains(where: { $0.name == model.name }) else { return false }
         models.append(model)
-        downloadStates[model.id] = .downloaded
+        // A picked file was copied in completely before this; a Hugging Face import is downloaded only once its
+        // download finishes.
+        let isRemote = model.url.hasPrefix("http://") || model.url.hasPrefix("https://")
+        if !isRemote { setImportCompleted(model.id, true) }
+        downloadStates[model.id] = isRemote ? .notDownloaded : .downloaded
         saveImportedModels()
         return true
     }
@@ -241,7 +305,7 @@ class ModelDownloadViewModel: ObservableObject {
         models.append(model)
         downloadStates[model.id] = .notDownloaded
         saveImportedModels()
-        refreshStatuses()
+        refreshStatus(for: model)
         if downloadStates[model.id] != .downloaded { startDownload(model) }
         return true
     }
@@ -300,6 +364,52 @@ class ModelDownloadViewModel: ObservableObject {
         saveImportedModels()
     }
 
+    /// The context size a downloaded or imported model's own file declares: a GGUF's header, or what LiteRT-LM reads
+    /// from a .litertlm.
+    @MainActor static func fileContextLength(for model: AIModel) -> Int? {
+        switch model.modelFormat {
+        case .gguf: return LLMBackend.shared.ggufFileURL(for: model).flatMap { GGUFLayerLimits.readContextLength(from: $0) }
+        case .litertlm: return LLMBackend.shared.liteRTContextLength(for: model)
+        default: return nil
+        }
+    }
+
+    /// Imported models whose download finished (a Hugging Face import) or whose file was copied in completely (a
+    /// picked file). Written only at those two moments and cleared on delete, so an import is never marked downloaded
+    /// before its download finishes: an import whose download was cut off (the app closed while iOS's background
+    /// download ran) used to come back marked downloaded with no file, and loading it failed with "Model is not
+    /// downloaded locally".
+    private static let completedImportsKey = "ios_completed_import_ids_v1"
+
+    private func completedImportIDs() -> Set<String> {
+        if let ids = UserDefaults.standard.stringArray(forKey: Self.completedImportsKey) { return Set(ids) }
+        // Once, on the first launch with this version: imports downloaded before it, whose file is in place and whose
+        // download is not pending.
+        let pending = loadPendingDownloadIDs()
+        let decoded = (UserDefaults.standard.data(forKey: importedModelsKey))
+            .flatMap { try? JSONDecoder().decode([AIModel].self, from: $0) } ?? []
+        let seeded = Set(decoded.filter {
+            $0.source == "Custom" && !pending.contains($0.id) &&
+                ModelFileLookup.isModelAvailableLocally(Self.migrateCustomModelIntoAppStorage(ModelData.normalizeCustomModel($0)))
+        }.map(\.id))
+        UserDefaults.standard.set(seeded.sorted(), forKey: Self.completedImportsKey)
+        return seeded
+    }
+
+    private func setImportCompleted(_ id: String, _ completed: Bool) {
+        var ids = completedImportIDs()
+        if completed { ids.insert(id) } else { ids.remove(id) }
+        UserDefaults.standard.set(ids.sorted(), forKey: Self.completedImportsKey)
+    }
+
+    /// An import's state comes from its own download: downloaded only once it finished; paused while its download is
+    /// pending (resumePendingDownloads picks it up and reattaches to the background transfer). No file is checked.
+    private func importedState(_ model: AIModel) -> DownloadState {
+        guard model.modelFormat != .drawthings else { return .notDownloaded }
+        if loadPendingDownloadIDs().contains(model.id) { return .paused }
+        return completedImportIDs().contains(model.id) ? .downloaded : .notDownloaded
+    }
+
     private func loadImportedModels() {
         guard let data = UserDefaults.standard.data(forKey: importedModelsKey),
               let imported = try? JSONDecoder().decode([AIModel].self, from: data)
@@ -309,9 +419,7 @@ class ModelDownloadViewModel: ObservableObject {
         for raw in imported {
             guard !models.contains(where: { $0.id == raw.id }) else { continue }
             var model = Self.migrateCustomModelIntoAppStorage(ModelData.normalizeCustomModel(raw))
-            if model.modelFormat == .gguf,
-               let url = LLMBackend.shared.ggufFileURL(for: model),
-               let realContext = GGUFLayerLimits.readContextLength(from: url),
+            if let realContext = Self.fileContextLength(for: model),
                realContext > 0 && realContext != model.contextWindowSize {
                 model = AIModel(
                     id: model.id, name: model.name, description: model.description,
@@ -327,40 +435,9 @@ class ModelDownloadViewModel: ObservableObject {
             }
             if model.url != raw.url || model.additionalFiles != raw.additionalFiles { needsResave = true }
             models.append(model)
-            downloadStates[model.id] = model.modelFormat == .drawthings ? .notDownloaded : .downloaded
+            downloadStates[model.id] = importedState(model)
         }
         if needsResave { saveImportedModels() }
-    }
-
-    /// Re-root absolute paths after iOS container relocation.
-    private static func rerootCustomPaths(_ model: AIModel) -> AIModel {
-        guard model.source == "Custom" else { return model }
-        let fixedURL = rerootPath(model.url)
-        let fixedAdditional = model.additionalFiles.map { rerootPath($0) }
-        guard fixedURL != model.url || fixedAdditional != model.additionalFiles else { return model }
-        return AIModel(
-            id: model.id, name: model.name, description: model.description,
-            url: fixedURL, category: model.category, sizeBytes: model.sizeBytes,
-            source: model.source, supportsVision: model.supportsVision,
-            supportsAudio: model.supportsAudio, supportsThinking: model.supportsThinking,
-            supportsGpu: model.supportsGpu, supportsMtp: model.supportsMtp, requirements: model.requirements,
-            contextWindowSize: model.contextWindowSize, modelFormat: model.modelFormat,
-            additionalFiles: fixedAdditional, promptTemplate: model.promptTemplate,
-            chatTemplateFamily: model.chatTemplateFamily
-        )
-    }
-
-    private static func rerootPath(_ storedPath: String) -> String {
-        guard let docsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return storedPath }
-        if let marker = storedPath.range(of: "/Documents/ImportedModels/") {
-            let relativeSuffix = String(storedPath[marker.upperBound...])
-            return docsDir.appendingPathComponent("ImportedModels").appendingPathComponent(relativeSuffix).path
-        }
-        if let marker = storedPath.range(of: "/Documents/RunAnywhere/") {
-            let relativeSuffix = String(storedPath[marker.upperBound...])
-            return docsDir.appendingPathComponent("RunAnywhere").appendingPathComponent(relativeSuffix).path
-        }
-        return storedPath
     }
 
     private func saveImportedModels() {
@@ -392,69 +469,97 @@ class ModelDownloadViewModel: ObservableObject {
         savePendingDownloadIDs(ids)
     }
 
+    /// What is on disk for one model.
+    private struct LocalModelStatus: Sendable {
+        var allExist = false
+        var totalBytes: Int64 = 0
+        var hasVerifiedInstallMarker = false
+        var markerDirectory: URL?
+    }
+
+    nonisolated private func localStatus(for model: AIModel) -> LocalModelStatus {
+        var result = LocalModelStatus()
+        // A read-only check: no folder is created for a model that was never downloaded.
+        let runAnywhereDir: URL? = model.modelFormat == .drawthings
+            ? ModelStorage.root
+            : SimplifiedFileManager.shared.existingModelFolderURL(modelId: model.id, framework: model.inferenceFramework)
+        if let runAnywhereDir, FileManager.default.fileExists(atPath: runAnywhereDir.path) {
+            let status = requiredFilesExist(in: runAnywhereDir, for: model)
+            result.allExist = status.allExist
+            result.totalBytes = status.totalBytes
+            if status.allExist {
+                result.hasVerifiedInstallMarker = verifiedInstallMarkerExists(in: runAnywhereDir, for: model)
+                result.markerDirectory = runAnywhereDir
+            }
+        }
+
+        if !result.allExist, let legacyDir = legacyModelDirectory(for: model), FileManager.default.fileExists(atPath: legacyDir.path) {
+            let status = requiredFilesExist(in: legacyDir, for: model)
+            result.allExist = status.allExist
+            result.totalBytes = max(result.totalBytes, status.totalBytes)
+            if status.allExist {
+                result.hasVerifiedInstallMarker = verifiedInstallMarkerExists(in: legacyDir, for: model)
+                result.markerDirectory = legacyDir
+            }
+        }
+        return result
+    }
+
     func refreshStatuses() {
+        let scanned = models.filter { $0.source != "Custom" }
+        var statuses: [String: LocalModelStatus] = [:]
+        for model in scanned { statuses[model.id] = localStatus(for: model) }
+        applyStatuses(statuses, for: scanned)
+    }
+
+    /// Publishes all states at once: one change per model re-rendered every observing screen ~300 times.
+    private func applyStatuses(_ statuses: [String: LocalModelStatus], for scanned: [AIModel]) {
         let pendingIDs = loadPendingDownloadIDs()
+        var states = downloadStates
 
-        for model in models {
+        for model in scanned {
             // Custom imported models manage their own state via loadImportedModels/addExternalModel
-            if model.source == "Custom" { continue }
+            guard var status = statuses[model.id] else { continue }
 
-            var allExist = false
-            var totalLocalBytes: Int64 = 0
-            var hasVerifiedInstallMarker = false
-            var markerDirectory: URL?
-
-            if let runAnywhereDir = try? destinationDirectory(for: model),
-               FileManager.default.fileExists(atPath: runAnywhereDir.path) {
-                let status = requiredFilesExist(in: runAnywhereDir, for: model)
-                allExist = status.allExist
-                totalLocalBytes = status.totalBytes
-                if allExist {
-                    hasVerifiedInstallMarker = verifiedInstallMarkerExists(in: runAnywhereDir, for: model)
-                    markerDirectory = runAnywhereDir
-                }
-            }
-
-            if !allExist, let legacyDir = legacyModelDirectory(for: model), FileManager.default.fileExists(atPath: legacyDir.path) {
-                let status = requiredFilesExist(in: legacyDir, for: model)
-                allExist = status.allExist
-                totalLocalBytes = max(totalLocalBytes, status.totalBytes)
-                if allExist {
-                    hasVerifiedInstallMarker = verifiedInstallMarkerExists(in: legacyDir, for: model)
-                    markerDirectory = legacyDir
-                }
-            }
-            
             // Be conservative after interruption: if a model is still marked pending, force it
             // back through the downloader's exact per-file verification instead of trusting a
             // near-complete local byte count.
             if pendingIDs.contains(model.id) {
                 // If it's currently downloading in this session, don't overwrite.
-                if case .downloading = downloadStates[model.id] {
+                if case .downloading = states[model.id] {
                     continue
                 }
-                self.downloadStates[model.id] = totalLocalBytes > 0 ? .paused : .notDownloaded
+                states[model.id] = status.totalBytes > 0 ? .paused : .notDownloaded
                 continue
             }
 
             // Use the explicit verified install marker written only after full per-file validation.
             // For legacy installs created before this marker existed, backfill it only on exact
             // byte matches so near-complete interrupted downloads are never promoted to downloaded.
-            if allExist && !hasVerifiedInstallMarker && totalLocalBytes == model.sizeBytes, let markerDirectory {
-                backfillVerifiedInstallMarker(in: markerDirectory, for: model, totalBytes: totalLocalBytes)
-                hasVerifiedInstallMarker = true
+            if status.allExist && !status.hasVerifiedInstallMarker && status.totalBytes == model.sizeBytes, let markerDirectory = status.markerDirectory {
+                backfillVerifiedInstallMarker(in: markerDirectory, for: model, totalBytes: status.totalBytes)
+                status.hasVerifiedInstallMarker = true
             }
 
-            if allExist && hasVerifiedInstallMarker {
-                self.downloadStates[model.id] = .downloaded
+            if status.allExist && status.hasVerifiedInstallMarker {
+                states[model.id] = .downloaded
             } else {
                 // If it's currently downloading in this session, don't overwrite
-                if case .downloading = downloadStates[model.id] {
+                if case .downloading = states[model.id] {
                     continue
                 }
-                self.downloadStates[model.id] = totalLocalBytes > 0 ? .paused : .notDownloaded
+                states[model.id] = status.totalBytes > 0 ? .paused : .notDownloaded
             }
         }
+
+        if states != downloadStates {
+            downloadStates = states
+        }
+    }
+
+    /// Whether the model is downloaded, from the saved record: no file is checked.
+    func isDownloaded(_ model: AIModel) -> Bool {
+        downloadStates[model.id] == .downloaded
     }
 
     var filteredModels: [AIModel] {
@@ -556,14 +661,13 @@ class ModelDownloadViewModel: ObservableObject {
                 )
                 
                 await MainActor.run {
+                    if model.source == "Custom" { self.setImportCompleted(model.id, true) }
                     self.downloadStates[model.id] = .downloaded
                     self.downloadTasks.removeValue(forKey: model.id)
                     self.clearPending(model.id)
                     if let idx = self.models.firstIndex(where: { $0.id == model.id }) {
                         var m = self.models[idx]
-                        if m.modelFormat == .gguf,
-                           let url = LLMBackend.shared.ggufFileURL(for: m),
-                           let realContext = GGUFLayerLimits.readContextLength(from: url),
+                        if let realContext = Self.fileContextLength(for: m),
                            realContext > 0 {
                             m = AIModel(
                                 id: m.id, name: m.name, description: m.description,
@@ -578,8 +682,26 @@ class ModelDownloadViewModel: ObservableObject {
                             self.models[idx] = m
                             self.saveImportedModels()
                         }
+                        #if canImport(LiteRTLM)
+                        // A .litertlm imported from Hugging Face says itself whether it takes images and audio and
+                        // has an MTP drafter; the import dialog no longer asks.
+                        if m.source == "Custom", let info = LLMBackend.shared.liteRTFileInfo(for: m) {
+                            m = AIModel(
+                                id: m.id, name: m.name, description: m.description,
+                                url: m.url, category: info.vision || info.audio ? .multimodal : .text, sizeBytes: m.sizeBytes,
+                                source: m.source, supportsVision: info.vision,
+                                supportsAudio: info.audio, supportsThinking: info.thinking,
+                                supportsGpu: m.supportsGpu, supportsMtp: info.mtp, requirements: m.requirements,
+                                contextWindowSize: info.contextTokens ?? m.contextWindowSize, modelFormat: m.modelFormat,
+                                additionalFiles: m.additionalFiles, promptTemplate: m.promptTemplate,
+                                chatTemplateFamily: m.chatTemplateFamily
+                            )
+                            self.models[idx] = m
+                            self.saveImportedModels()
+                        }
+                        #endif
                     }
-                    self.refreshStatuses()
+                    self.refreshStatus(for: model)
                 }
 
             } catch is CancellationError {
@@ -659,6 +781,13 @@ class ModelDownloadViewModel: ObservableObject {
         }
     }
 
+    /// Every file a Draw Things model keeps in the shared models folder: its weights, text encoders and VAE.
+    nonisolated static func drawThingsFiles(for model: AIModel) -> [String] {
+        guard let specification = ModelZoo.specificationForModel(model.id) else { return [model.id] }
+        var seen = Set<String>()
+        return ModelZoo.filesToDownload(specification).map(\.file).filter { seen.insert($0).inserted }
+    }
+
     func deleteModel(_ id: String) {
         downloadTasks[id]?.cancel()
         downloadTasks.removeValue(forKey: id)
@@ -667,27 +796,36 @@ class ModelDownloadViewModel: ObservableObject {
         let model = models.first(where: { $0.id == id })
         if let model = model {
             if model.source == "Custom" {
+                setImportCompleted(model.id, false)
                 let dir = Self.customModelDirectory(for: model.id)
                 try? FileManager.default.removeItem(at: dir)
                 models.removeAll { $0.id == id }
                 saveImportedModels()
             } else if model.modelFormat == .drawthings {
-                // Draw Things models share one directory — delete only this model's files
-                let allFiles: [String]
-                if let specification = ModelZoo.specificationForModel(model.id) {
-                    var seen = Set<String>()
-                    allFiles = ModelZoo.filesToDownload(specification).map(\.file).filter { seen.insert($0).inserted }
-                } else {
-                    allFiles = [model.id]
-                }
-                for f in allFiles {
-                    // Remove from both AppSupport and legacy Documents paths
-                    let appSupportPath = ModelZoo.persistentModelsDirectory().appendingPathComponent(f).path
-                    try? FileManager.default.removeItem(atPath: appSupportPath)
-                    if let legacyDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("Models") {
-                        let legacyPath = legacyDir.appendingPathComponent(f).path
-                        try? FileManager.default.removeItem(atPath: legacyPath)
+                // Draw Things models share one directory and some files (text encoders, VAEs): delete only this
+                // model's files that no other downloaded model uses, each with the "-tensordata" file Draw Things
+                // may split large weights into.
+                let usedByOthers = Set(models.filter {
+                    $0.id != id && $0.modelFormat == .drawthings && downloadStates[$0.id] == .downloaded
+                }.flatMap { Self.drawThingsFiles(for: $0) })
+                for f in Self.drawThingsFiles(for: model) where !usedByOthers.contains(f) {
+                    for name in [f, f + "-tensordata"] {
+                        // Remove from both AppSupport and legacy Documents paths
+                        let appSupportPath = ModelStorage.root.appendingPathComponent(name).path
+                        try? FileManager.default.removeItem(atPath: appSupportPath)
+                        if let legacyDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent("Models") {
+                            let legacyPath = legacyDir.appendingPathComponent(name).path
+                            try? FileManager.default.removeItem(atPath: legacyPath)
+                        }
                     }
+                }
+                // A model added from the Draw Things catalog leaves the list on delete, like other imports; built-in
+                // catalog models stay listed as not downloaded.
+                if !ModelData.models.contains(where: { $0.id == id }) {
+                    downloadStates[id] = .notDownloaded
+                    models.removeAll { $0.id == id }
+                    saveImportedModels()
+                    return
                 }
             } else {
                 if let destinationDir = try? destinationDirectory(for: model) {
@@ -714,6 +852,17 @@ struct ModelRowView: View {
     let onDelete: () -> Void
     let onExpand: () -> Void
     var onEditPromptTemplate: (() -> Void)? = nil
+
+    /// Removes an imported model that is not downloaded (download not started, cut off or failed).
+    private var importDeleteButton: some View {
+        Button(action: onDelete) {
+            Image(systemName: "trash")
+                .padding(.vertical, 10)
+                .padding(.horizontal, 14)
+                .modelActionGlass(tint: ApolloPalette.destructive)
+        }
+        .accessibilityIdentifier("model_delete_\(model.name)")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -751,7 +900,8 @@ struct ModelRowView: View {
                                 capabilityBadge(settings.localized("audio"), color: ApolloPalette.warning)
                             }
                             if !model.supportsVision && !model.supportsAudio {
-                                if model.category != .imageGeneration && model.category != .videoGeneration && model.category != .imageUpscale {
+                                if model.category != .imageGeneration && model.category != .videoGeneration && model.category != .imageUpscale
+                                    && model.category != .imageInpainting && model.category != .backgroundRemoval {
                                     capabilityBadge(settings.localized("text_only"), color: ApolloPalette.accent)
                                 }
                             }
@@ -801,14 +951,6 @@ struct ModelRowView: View {
 
                     // Model description removed per user request
 
-
-                    HStack(spacing: 6) {
-                        Text(model.url)
-                            .font(.caption)
-                            .foregroundColor(ApolloPalette.accentStrong)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 16)
 
                     if model.source == "Custom" {
                         VStack(alignment: .leading, spacing: 6) {
@@ -866,71 +1008,55 @@ struct ModelRowView: View {
                                 Label(settings.localized("download"), systemImage: "arrow.down.circle.fill")
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
-                                    .background(
-                                        LinearGradient(
-                                            colors: [ApolloPalette.accentSoft, ApolloPalette.accentMuted],
-                                            startPoint: .topLeading,
-                                            endPoint: .bottomTrailing
-                                        )
-                                    )
-                                    .foregroundColor(.white)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .modelActionGlass(tint: ApolloPalette.accentSoft, prominent: true)
                             }
                             .accessibilityIdentifier("model_download_\(model.name)")
+                            // An import that is not downloaded (its download not started, cut off or failed) can be removed.
+                            if model.source == "Custom" { importDeleteButton }
                         case .error:
                             Button(action: onDownload) {
                                 Label(settings.localized("retry"), systemImage: "arrow.clockwise")
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
-                                    .background(.red.gradient)
-                                    .foregroundColor(.white)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .modelActionGlass(tint: ApolloPalette.accentSoft, prominent: true)
                             }
                             .accessibilityIdentifier("model_download_\(model.name)")
+                            if model.source == "Custom" { importDeleteButton }
                         case .downloading:
                             Button(action: onPause) {
                                 Label(settings.localized("pause_download"), systemImage: "pause.circle.fill")
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
-                                    .background(ApolloPalette.warning.gradient)
-                                    .foregroundColor(.white)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .modelActionGlass(tint: ApolloPalette.accentStrong)
                             }
                             Button(action: onDelete) {
                                 Image(systemName: "xmark")
                                     .padding(.vertical, 10)
                                     .padding(.horizontal, 14)
-                                    .background(Color.red.opacity(0.1))
-                                    .foregroundColor(.red)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .modelActionGlass(tint: ApolloPalette.destructive)
                             }
                         case .paused:
                             Button(action: onResume) {
                                 Label(settings.localized("resume_download"), systemImage: "play.circle.fill")
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
-                                    .background(ApolloPalette.accentSoft.gradient)
-                                    .foregroundColor(.white)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .modelActionGlass(tint: ApolloPalette.accentSoft, prominent: true)
                             }
                             .accessibilityIdentifier("model_download_\(model.name)")
                             Button(action: onDelete) {
                                 Image(systemName: "trash")
                                     .padding(.vertical, 10)
                                     .padding(.horizontal, 14)
-                                    .background(Color.red.opacity(0.1))
-                                    .foregroundColor(.red)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .modelActionGlass(tint: ApolloPalette.destructive)
                             }
                         case .downloaded:
                             Button(action: onDelete) {
                                 Label(settings.localized("action_delete"), systemImage: "trash")
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 10)
-                                    .background(.red.gradient)
-                                    .foregroundColor(.white)
-                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .modelActionGlass(tint: ApolloPalette.destructive)
                             }
+                            .accessibilityIdentifier("model_delete_\(model.name)")
                         }
                     }
                     .font(.subheadline.bold())
@@ -945,6 +1071,11 @@ struct ModelRowView: View {
             RoundedRectangle(cornerRadius: 14)
                 .stroke(Color.white.opacity(0.16), lineWidth: 1)
         )
+        // The row's own layout change when it opens is never animated.
+        .transaction(value: isExpanded) { transaction in
+            transaction.animation = nil
+            transaction.disablesAnimations = true
+        }
     }
 
     private func capabilityBadge(_ text: String, color: Color) -> some View {
@@ -1002,11 +1133,13 @@ struct ModelDownloadScreen: View {
     @StateObject private var vm = ModelDownloadViewModel.shared
     @StateObject private var purchases = PurchaseManager.shared
     @State private var showImportSheet = false
-    @State private var showPremiumForImport = false
     @State private var editingTemplateModel: AIModel? = nil
     @State private var hasVerticalBar = false
     var onNavigateBack: () -> Void
     var onShowPremium: (() -> Void)? = nil
+    /// The tab to show first (a feature's download button); nil keeps the last tab.
+    var initialCategory: ModelCategory? = nil
+    @State private var appliedInitialCategory = false
 
     private var backButton: some View {
         Button {
@@ -1053,9 +1186,8 @@ struct ModelDownloadScreen: View {
                                 isSelected: vm.selectedCategory == cat,
                                 count: vm.models.filter { $0.category == cat }.count
                             ) {
-                                withAnimation(.spring(response: 0.3)) {
-                                    vm.selectedCategory = cat
-                                }
+                                // No animation: the new tab's list replaces the old one at once instead of sliding up.
+                                vm.selectedCategory = cat
                             }
                             .accessibilityIdentifier("model_category_\(cat.titleKey)")
                         }
@@ -1136,7 +1268,12 @@ struct ModelDownloadScreen: View {
                                                     onPause:    { vm.pauseDownload(model.id) },
                                                     onResume:   { vm.resumeDownload(model.id) },
                                                     onDelete:   { vm.deleteModel(model.id) },
-                                                    onExpand:   { vm.toggleExpand(model.id) },
+                                                    onExpand: {
+                                                        // Opens and closes at once: no fade or slide.
+                                                        var transaction = Transaction()
+                                                        transaction.disablesAnimations = true
+                                                        withTransaction(transaction) { vm.toggleExpand(model.id) }
+                                                    },
                                                     onEditPromptTemplate: { editingTemplateModel = model }
                                                 )
                                             }
@@ -1189,8 +1326,13 @@ struct ModelDownloadScreen: View {
                 .environmentObject(settings)
         }
         .onAppear {
+            // A feature's download button opens its own tab (once; later visits keep the tab the user picked).
+            if let category = initialCategory, !appliedInitialCategory {
+                appliedInitialCategory = true
+                vm.selectedCategory = category
+            }
+            // States come from the saved record and each download's own updates: no file check on open.
             Task {
-                vm.refreshStatuses()
                 vm.resumePendingDownloads()
             }
         }
@@ -1472,8 +1614,8 @@ struct ImportExternalModelSheet: View {
                 handleFileSelected(result: result)
             }
 
-            // GGUF declares its own context length in the file header.
-            if modelFormat != .gguf {
+            // GGUF and .litertlm files declare their own context length.
+            if modelFormat != .gguf && modelFormat != .litertlm {
                 importField(label: settings.localized("context_window_size")) {
                     TextField("4096", text: $contextWindowSize)
                         .keyboardType(.numberPad)
@@ -1503,15 +1645,18 @@ struct ImportExternalModelSheet: View {
 
     @ViewBuilder
     private var visionSection: some View {
-        // Feature toggles for all model formats
-        glassRow {
-            Text(settings.localized("supports_vision"))
-                .font(.subheadline)
-                .foregroundColor(.white)
-            Spacer()
-            Toggle("", isOn: $supportsVision)
-                .labelsHidden()
-                .tint(ApolloPalette.accentStrong)
+        // GGUF vision needs a projector file, so it is asked for; a .litertlm says itself whether it takes images and
+        // audio and has an MTP drafter (read on import).
+        if modelFormat == .gguf {
+            glassRow {
+                Text(settings.localized("supports_vision"))
+                    .font(.subheadline)
+                    .foregroundColor(.white)
+                Spacer()
+                Toggle("", isOn: $supportsVision)
+                    .labelsHidden()
+                    .tint(ApolloPalette.accentStrong)
+            }
         }
 
         if modelFormat == .litertlm {
@@ -1521,15 +1666,6 @@ struct ImportExternalModelSheet: View {
                     .foregroundColor(.white)
                 Spacer()
                 Toggle("", isOn: $supportsGpu)
-                    .labelsHidden()
-                    .tint(ApolloPalette.accentStrong)
-            }
-            glassRow {
-                Text(settings.localized("supports_mtp"))
-                    .font(.subheadline)
-                    .foregroundColor(.white)
-                Spacer()
-                Toggle("", isOn: $supportsMtp)
                     .labelsHidden()
                     .tint(ApolloPalette.accentStrong)
             }
@@ -1819,6 +1955,17 @@ struct ImportExternalModelSheet: View {
         }
     }
 
+    /// The context length an imported file declares: a GGUF's header, or what LiteRT-LM reads from a .litertlm.
+    nonisolated private static func importedContextLength(format: ModelFormat, file: URL) -> Int? {
+        switch format {
+        case .gguf: return GGUFLayerLimits.readContextLength(from: file)
+        #if canImport(LiteRTLM)
+        case .litertlm: return LiteRTLMBackend.maxContextTokens(path: file.path)
+        #endif
+        default: return nil
+        }
+    }
+
     private func performImport() {
         if importKind == .image, let kind = imageAddonKind {
             importImageAddon(kind)
@@ -1837,8 +1984,8 @@ struct ImportExternalModelSheet: View {
             return
         }
 
-        // Remote GGUF headers become available after download; the runtime reads them then.
-        let contextSize = modelFormat == .gguf ? 4096 : (Int(contextWindowSize) ?? 4096)
+        // Remote GGUF and .litertlm files give their context length after download; the app reads it then.
+        let contextSize = modelFormat == .gguf || modelFormat == .litertlm ? 4096 : (Int(contextWindowSize) ?? 4096)
         let templateValue = promptTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
 
         let modelId = name.lowercased()
@@ -1851,35 +1998,46 @@ struct ImportExternalModelSheet: View {
             if supportsVision, let remoteProjector = selectedHuggingFaceProjector {
                 additionalURLs.append(remoteProjector.downloadURL.absoluteString)
             }
-
-            let model = AIModel(
-                id: modelId,
-                name: name,
-                description: "Imported \(modelFormat == .gguf ? "GGUF" : "LiteRT-LM") model",
-                url: remoteModel.downloadURL.absoluteString,
-                category: supportsVision ? .multimodal : .text,
-                sizeBytes: remoteModel.size + (selectedHuggingFaceProjector?.size ?? 0),
-                source: "Custom",
-                supportsVision: supportsVision,
-                supportsAudio: false,
-                supportsThinking: false,
-                supportsGpu: supportsGpu,
-                supportsMtp: modelFormat == .litertlm ? supportsMtp : true,
-                requirements: ModelRequirements(minRamGB: max(2, Int(remoteModel.size / 1_073_741_824) + 1), recommendedRamGB: max(4, Int(remoteModel.size / 1_073_741_824) + 2)),
-                contextWindowSize: contextSize,
-                modelFormat: modelFormat,
-                additionalFiles: additionalURLs,
-                promptTemplate: templateValue.isEmpty ? nil : templateValue
-            )
-
-            let success = vm.addExternalModel(model)
-            if success {
-                vm.downloadStates[model.id] = .notDownloaded
-                vm.startDownload(model)
-                dismiss()
-            } else {
-                showError = true
-                errorMessage = String(format: settings.localized("model_name_already_exists"), name)
+            let format = modelFormat
+            let projectorSize = selectedHuggingFaceProjector?.size ?? 0
+            let askedVision = supportsVision
+            let askedMtp = supportsMtp
+            let gpu = supportsGpu
+            isImporting = true
+            Task {
+                // A .litertlm's header says whether it takes images and audio and has an MTP drafter: read it before
+                // the download so the model shows its capabilities from the start (the context size follows after).
+                let header = format == .litertlm ? await LiteRTLMHeader.remoteInfo(url: remoteModel.downloadURL) : nil
+                let vision = header?.vision ?? askedVision
+                let audio = header?.audio ?? false
+                let model = AIModel(
+                    id: modelId,
+                    name: name,
+                    description: "Imported \(format == .gguf ? "GGUF" : "LiteRT-LM") model",
+                    url: remoteModel.downloadURL.absoluteString,
+                    category: vision || audio ? .multimodal : .text,
+                    sizeBytes: remoteModel.size + projectorSize,
+                    source: "Custom",
+                    supportsVision: vision,
+                    supportsAudio: audio,
+                    supportsThinking: header?.thinking ?? false,
+                    supportsGpu: gpu,
+                    supportsMtp: format == .litertlm ? (header?.mtp ?? askedMtp) : true,
+                    requirements: ModelRequirements(minRamGB: max(2, Int(remoteModel.size / 1_073_741_824) + 1), recommendedRamGB: max(4, Int(remoteModel.size / 1_073_741_824) + 2)),
+                    contextWindowSize: contextSize,
+                    modelFormat: format,
+                    additionalFiles: additionalURLs,
+                    promptTemplate: templateValue.isEmpty ? nil : templateValue
+                )
+                isImporting = false
+                if vm.addExternalModel(model) {
+                    vm.downloadStates[model.id] = .notDownloaded
+                    vm.startDownload(model)
+                    dismiss()
+                } else {
+                    showError = true
+                    errorMessage = String(format: settings.localized("model_name_already_exists"), name)
+                }
             }
             return
         }
@@ -1908,23 +2066,38 @@ struct ImportExternalModelSheet: View {
 
             let fileSize = (try? FileManager.default.attributesOfItem(atPath: destFile.path)[.size] as? Int64) ?? 0
 
+            // A .litertlm says itself whether it takes images and audio, has an MTP drafter and how much context it
+            // holds; the dialog asks only for GGUF vision (which needs a projector file).
+            var vision = supportsVision
+            var audio = false
+            var mtp = modelFormat == .litertlm ? supportsMtp : true
+            var thinking = false
+            var fileContext = Self.importedContextLength(format: modelFormat, file: destFile)
+            #if canImport(LiteRTLM)
+            if modelFormat == .litertlm, let info = LiteRTLMBackend.fileInfo(path: destFile.path) {
+                vision = info.vision
+                audio = info.audio
+                mtp = info.mtp
+                thinking = info.thinking
+                fileContext = info.contextTokens ?? fileContext
+            }
+            #endif
+
             let model = AIModel(
                 id: modelId,
                 name: name,
                 description: "Imported \(modelFormat == .gguf ? "GGUF" : "LiteRT-LM") model",
                 url: destFile.path,
-                category: supportsVision ? .multimodal : .text,
+                category: vision || audio ? .multimodal : .text,
                 sizeBytes: fileSize,
                 source: "Custom",
-                supportsVision: supportsVision,
-                supportsAudio: false,
-                supportsThinking: false,
+                supportsVision: vision,
+                supportsAudio: audio,
+                supportsThinking: thinking,
                 supportsGpu: supportsGpu,
-                supportsMtp: modelFormat == .litertlm ? supportsMtp : true,
+                supportsMtp: mtp,
                 requirements: ModelRequirements(minRamGB: max(2, Int(fileSize / 1_073_741_824) + 1), recommendedRamGB: max(4, Int(fileSize / 1_073_741_824) + 2)),
-                contextWindowSize: modelFormat == .gguf
-                    ? (GGUFLayerLimits.readContextLength(from: destFile) ?? contextSize)
-                    : contextSize,
+                contextWindowSize: fileContext ?? contextSize,
                 modelFormat: modelFormat,
                 additionalFiles: [],
                 promptTemplate: templateValue.isEmpty ? nil : templateValue
@@ -2019,27 +2192,6 @@ struct ImportExternalModelSheet: View {
         settings.effectiveHfToken
     }
 
-    private func downloadHuggingFaceFile(_ file: HuggingFaceImportFile, to destination: URL) async throws {
-        var currentToken: String? = nil // Try without token first
-        while true {
-            var request = URLRequest(url: file.downloadURL)
-            if let currentToken { request.setValue("Bearer \(currentToken)", forHTTPHeaderField: "Authorization") }
-            let (temporaryURL, response) = try await URLSession.shared.download(for: request)
-            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                if (http.statusCode == 401 || http.statusCode == 403) && currentToken == nil, let huggingFaceToken {
-                    // Gated repo: retry with token
-                    currentToken = huggingFaceToken
-                    continue
-                }
-                if http.statusCode == 401 || http.statusCode == 403 {
-                    throw NSError(domain: "HuggingFace", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Access denied (HTTP \(http.statusCode)). This model may be gated — set a Hugging Face token in Settings."])
-                }
-                throw NSError(domain: "HuggingFace", code: http.statusCode, userInfo: [NSLocalizedDescriptionKey: "Download failed (HTTP \(http.statusCode))"])
-            }
-            try FileManager.default.moveItem(at: temporaryURL, to: destination)
-            break
-        }
-    }
 }
 
 private struct HuggingFaceImportFile: Identifiable {
@@ -2081,6 +2233,14 @@ private struct HuggingFaceSearchPanel: View {
             HStack {
                 TextField(settings.localized("search_huggingface_placeholder"), text: $query)
                     .foregroundColor(.white)
+                    .submitLabel(.search)
+                    .onSubmit {
+                        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !isSearching else { return }
+                        Task {
+                            currentPage = 0
+                            await onSearch()
+                        }
+                    }
                 Button {
                     Task {
                         currentPage = 0
@@ -2295,7 +2455,7 @@ private enum DrawThingsCatalogClient {
         for specification in specifications {
             ModelZoo.appendCustomSpecification(specification)
         }
-        let url = ModelZoo.persistentModelsDirectory().appendingPathComponent("custom.json")
+        let url = ModelStorage.root.appendingPathComponent("custom.json")
         let saved = try decode(Data(contentsOf: url))
         guard specifications.allSatisfy({ specification in saved.contains { $0.id == specification.file } }) else {
             throw URLError(.cannotWriteToFile)
@@ -2439,5 +2599,59 @@ private struct DrawThingsSearchPanel: View {
         }
         .onChange(of: query) { _, _ in currentPage = 0 }
         .onChange(of: models.count) { _, _ in currentPage = min(currentPage, totalPages - 1) }
+    }
+}
+
+private extension View {
+    /// Download screen actions in the app's palette: Liquid Glass on iOS 26 and later (prominent ones tinted with the
+    /// colour, the others clear glass with coloured text), material before.
+    @ViewBuilder
+    func modelActionGlass(tint: Color, prominent: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        if #available(iOS 26.0, *) {
+            foregroundStyle(prominent ? Color.white : tint)
+                .glassEffect(prominent ? .regular.tint(tint.opacity(0.6)).interactive() : .regular.interactive(), in: shape)
+        } else {
+            foregroundStyle(prominent ? Color.white : tint)
+                .background(prominent ? AnyShapeStyle(tint.opacity(0.5)) : AnyShapeStyle(.ultraThinMaterial), in: shape)
+        }
+    }
+}
+
+
+/// Reads image, audio, MTP and thinking support of a remote .litertlm from its first 256 KB (header and chat template,
+/// one range request), before the file is downloaded. The header names each section's model type (tf_lite_vision_encoder, tf_lite_audio_encoder_hw,
+/// tf_lite_mtp_drafter, ...). The context size needs the whole file, so it is read after the download.
+enum LiteRTLMHeader {
+    struct Info: Sendable {
+        let vision: Bool
+        let audio: Bool
+        let mtp: Bool
+        let thinking: Bool
+    }
+
+    static func remoteInfo(url: URL) async -> Info? {
+        var request = URLRequest(url: url, timeoutInterval: 15)
+        request.setValue("bytes=0-262143", forHTTPHeaderField: "Range")
+        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
+        return info(from: data.prefix(262_144))
+    }
+
+    /// "LITERTLM", then the header's end offset (little-endian UInt64) at byte 24.
+    static func info(from data: Data) -> Info? {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 32, String(bytes: bytes[0..<8], encoding: .ascii) == "LITERTLM" else { return nil }
+        var end: UInt64 = 0
+        for i in 0..<8 { end |= UInt64(bytes[24 + i]) << (8 * UInt64(i)) }
+        guard end > 32, end <= UInt64(bytes.count) else { return nil }
+        let header = String(decoding: bytes[32..<Int(end)].map { $0 < 128 ? $0 : 32 }, as: UTF8.self).lowercased()
+        return Info(vision: header.contains("vision_encoder"), audio: header.contains("audio_encoder"),
+                    mtp: header.contains("mtp_drafter"), thinking: hasThinkingSwitch(data))
+    }
+
+    /// The chat template switches thinking with enable_thinking (Gemma 4, LFM3): the switch LiteRT-LM's
+    /// ThinkingConfig sets, so turning thinking off stops the model thinking.
+    static func hasThinkingSwitch(_ start: Data) -> Bool {
+        start.range(of: Data("enable_thinking".utf8)) != nil
     }
 }

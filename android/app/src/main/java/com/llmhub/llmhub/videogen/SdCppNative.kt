@@ -60,8 +60,18 @@ internal object SdCppNative {
         initRgb: ByteArray?,
         initWidth: Int,
         initHeight: Int,
+        initStrength: Float,
+        keyframeRgb: Array<ByteArray>?,
+        keyframeFrames: IntArray?,
+        keyframeStrengths: FloatArray?,
         callback: Callback
     ): Array<ByteArray>?
+
+    /**
+     * Registers the object whose `run(chunk: Int, inputs: Array<FloatArray>): Array<FloatArray>?` runs the LTX-Video
+     * transformer chunks for the next context created with `ltxv_external=1`; null clears it.
+     */
+    external fun nativeSetChunkExecutor(executor: Any?): Boolean
 
     external fun nativeCancel(handle: Long)
     external fun nativeFree(handle: Long)

@@ -1,6 +1,9 @@
 import SwiftUI
 import UIKit
 
+// BEGIN GENERATED design tokens: edit design/tokens.json and run `python3 design/generate_tokens.py`.
+
+/// The iOS palette (design/tokens.json "ios"): the app's only accent colours.
 enum ApolloPalette {
     static let accent = Color(hex: "8AAE9F")
     static let accentStrong = Color(hex: "A7D4C3")
@@ -9,6 +12,29 @@ enum ApolloPalette {
     static let warning = Color(hex: "E0A96D")
     static let destructive = Color(hex: "E96A63")
 }
+
+/// Sizes and opacities both apps share (design/tokens.json "shared"), in points.
+enum DesignTokens {
+    enum Radius {
+        static let card: CGFloat = 12
+        static let button: CGFloat = 12
+        static let iconButton: CGFloat = 10
+        static let panel: CGFloat = 16
+    }
+    enum Spacing {
+        static let screen: CGFloat = 16
+        static let stack: CGFloat = 14
+        static let row: CGFloat = 8
+    }
+    enum Opacity {
+        static let cardStroke: Double = 0.14
+        static let cardFill: Double = 0.08
+        static let secondaryText: Double = 0.6
+        static let titleText: Double = 0.92
+    }
+}
+
+// END GENERATED design tokens
 
 enum ApolloLayout {
     /// Max width of the centered message + composer column in chat-style screens on
@@ -154,7 +180,11 @@ private struct ApolloScreenBackgroundModifier: ViewModifier {
 private struct ApolloSheetModifier<SheetContent: View>: ViewModifier {
     @Binding var isPresented: Bool
     @State private var coversPresenter = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let sheetContent: () -> SheetContent
+
+    /// A wide window (iPhone Duo open, iPad) shows a sheet as a narrow panel; it covers the whole window instead.
+    private var fillsWindow: Bool { horizontalSizeClass == .regular }
 
     func body(content: Content) -> some View {
         content
@@ -164,19 +194,28 @@ private struct ApolloSheetModifier<SheetContent: View>: ViewModifier {
                         .accessibilityHidden(true)
                 }
             }
-            .sheet(isPresented: $isPresented, onDismiss: { coversPresenter = false }) {
-                sheetContent()
-                    .presentationBackground(Color.black)
-                    .onAppear {
-                        // Wait until the sheet's presentation has started. Covering the
-                        // presenter before this point produces a full-screen black flash.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            if isPresented { coversPresenter = true }
-                        }
-                    }
+            .sheet(isPresented: Binding(get: { isPresented && !fillsWindow }, set: { isPresented = $0 }),
+                   onDismiss: { coversPresenter = false }) {
+                presented
+            }
+            .fullScreenCover(isPresented: Binding(get: { isPresented && fillsWindow }, set: { isPresented = $0 }),
+                             onDismiss: { coversPresenter = false }) {
+                presented
             }
             .onChange(of: isPresented) { _, presented in
                 if !presented { coversPresenter = false }
+            }
+    }
+
+    private var presented: some View {
+        sheetContent()
+            .presentationBackground(Color.black)
+            .onAppear {
+                // Wait until the sheet's presentation has started. Covering the
+                // presenter before this point produces a full-screen black flash.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    if isPresented { coversPresenter = true }
+                }
             }
     }
 }
@@ -184,7 +223,21 @@ private struct ApolloSheetModifier<SheetContent: View>: ViewModifier {
 private struct ApolloItemSheetModifier<Item: Identifiable, SheetContent: View>: ViewModifier {
     @Binding var item: Item?
     @State private var coversPresenter = false
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let sheetContent: (Item) -> SheetContent
+
+    /// A wide window (iPhone Duo open, iPad) shows a sheet as a narrow panel; it covers the whole window instead.
+    private var fillsWindow: Bool { horizontalSizeClass == .regular }
+
+    private func presented(_ value: Item) -> some View {
+        sheetContent(value)
+            .presentationBackground(Color.black)
+            .onAppear {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    if item != nil { coversPresenter = true }
+                }
+            }
+    }
 
     func body(content: Content) -> some View {
         content
@@ -194,14 +247,13 @@ private struct ApolloItemSheetModifier<Item: Identifiable, SheetContent: View>: 
                         .accessibilityHidden(true)
                 }
             }
-            .sheet(item: $item, onDismiss: { coversPresenter = false }) { value in
-                sheetContent(value)
-                    .presentationBackground(Color.black)
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            if item != nil { coversPresenter = true }
-                        }
-                    }
+            .sheet(item: Binding(get: { fillsWindow ? nil : item }, set: { item = $0 }),
+                   onDismiss: { coversPresenter = false }) { value in
+                presented(value)
+            }
+            .fullScreenCover(item: Binding(get: { fillsWindow ? item : nil }, set: { item = $0 }),
+                             onDismiss: { coversPresenter = false }) { value in
+                presented(value)
             }
             .onChange(of: item?.id) { _, id in
                 if id == nil { coversPresenter = false }

@@ -8,7 +8,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import com.llmhub.llmhub.data.DeviceInfo
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.ModelData
@@ -28,7 +28,7 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Opt-in physical-device check of llama.cpp b12631 with LiquidAI LFM3 (lfm3 architecture, lfm3vl projector):
+ * Opt-in physical-device check of llama.cpp b12973 with LiquidAI LFM3 (lfm3 architecture, lfm3vl projector):
  * LFM3 1.7B Q4_0 (QAD) and LFM3 VL 2B Q4_0 (QAD) with its projector are fetched on the device from the
  * pinned catalog URLs and checked against their SHA-256 (the Hugging Face LFS oid). Every scenario loads
  * through [LlamaCppInferenceService] as the app does and asserts the backend it really ran on (a failed
@@ -72,11 +72,11 @@ class LlamaCppLfm3DeviceTest {
 
     @Test fun visionGpuVulkan() = runBlocking { describeImage(Accelerator.VULKAN) }
 
-    private enum class Accelerator(val backend: LlmInference.Backend, val deviceId: String?) {
-        CPU(LlmInference.Backend.CPU, null),
-        OPENCL(LlmInference.Backend.GPU, null),
-        NPU(LlmInference.Backend.GPU, "HTP0"),
-        VULKAN(LlmInference.Backend.GPU, null),
+    private enum class Accelerator(val backend: LlmBackend, val deviceId: String?) {
+        CPU(LlmBackend.CPU, null),
+        OPENCL(LlmBackend.GPU, null),
+        NPU(LlmBackend.GPU, "HTP0"),
+        VULKAN(LlmBackend.GPU, null),
     }
 
     private suspend fun askCapital(accelerator: Accelerator, thinking: Boolean) {

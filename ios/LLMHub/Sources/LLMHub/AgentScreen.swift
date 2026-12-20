@@ -15,10 +15,10 @@ public struct AgentScreen: View {
     var onNavigateToModels: (() -> Void)? = nil
 
     @AppStorage("agent_model_name") private var agentModelName: String = ""
-    @AppStorage("agent_max_tokens") private var agentMaxTokens: Double = 4096
+    /// The Agent's context window for the selected model, saved per model (loaded when the model changes).
+    @State private var agentMaxTokens: Double = 4096
     @AppStorage("agent_enable_thinking") private var agentEnableThinking: Bool = true
     @AppStorage("agent_enable_vision") private var agentEnableVision: Bool = false
-    @AppStorage("agent_enable_audio") private var agentEnableAudio: Bool = false
     @State private var isLoadingModel = false
     @State private var errorMessage: String? = nil
 
@@ -36,9 +36,8 @@ public struct AgentScreen: View {
             if !model.isLanguageModel { return false }
             if model.name.lowercased().contains("mmproj") || model.name.lowercased().contains("vision projector") || model.name.lowercased().contains("projector") { return false }
 
-            if case .downloaded = ModelManager.shared.modelStatuses[model.id] { return true }
-            if ModelData.isModelFullyAvailableLocally(model) { return true }
-            return false
+            // From the saved download record: no file is checked.
+            return ModelDownloadViewModel.shared.isDownloaded(model)
         }
     }
 
@@ -87,6 +86,7 @@ public struct AgentScreen: View {
                 } label: {
                     Image(systemName: "slider.horizontal.3")
                         .foregroundColor(.white)
+                        .accessibilityIdentifier("agent_settings_button")
                 }
             }
         }
@@ -95,6 +95,13 @@ public struct AgentScreen: View {
         }
         .onAppear {
             vm.setupWelcomeMessage(settings: settings, isDownloaded: isAnyModelDownloaded)
+            agentMaxTokens = AgentViewModel.agentContextWindow(for: agentModelName)
+        }
+        .onChange(of: agentModelName) { _, newName in
+            agentMaxTokens = AgentViewModel.agentContextWindow(for: newName)
+        }
+        .onChange(of: agentMaxTokens) { _, newValue in
+            AgentViewModel.setAgentContextWindow(newValue, for: agentModelName)
         }
         .onDisappear {
             LLMBackend.shared.unloadModel()
@@ -182,7 +189,8 @@ public struct AgentScreen: View {
             modelFilter: isAgentModel,
             onLoad: loadAgentModel,
             onUnload: { LLMBackend.shared.unloadModel() },
-            extraModelConfigsContent: AnyView(MCPConfigurationSection(viewModel: vm))
+            extraModelConfigsContent: AnyView(MCPConfigurationSection(viewModel: vm)),
+            settingsScope: ModelSettingsScope.agent
         )
         .environmentObject(settings)
     }
@@ -212,6 +220,7 @@ public struct AgentScreen: View {
         do {
             let modelContextCap = LLMBackend.shared.modelMaxContextWindow(for: model)
             let effectiveContext = min(max(1, Int(agentMaxTokens)), modelContextCap)
+            LLMBackend.shared.prepareFeatureLoad(scope: ModelSettingsScope.agent)
             let isGranite42 = agentModelName.lowercased().contains("granite-4.2") || agentModelName.lowercased().contains("granite 4.2")
             LLMBackend.shared.enableThinking = isGranite42 ? false : agentEnableThinking
             LLMBackend.shared.maxTokens = min(Int(agentMaxTokens), effectiveContext)
@@ -248,6 +257,7 @@ public struct AgentScreen: View {
                     }
                     TextField(settings.localized("type_a_message"), text: $vm.inputText, axis: .vertical)
                         .lineLimit(1...6)
+                        .accessibilityIdentifier("agent_input")
                         .padding(.horizontal, 16)
                         .padding(.top, 14)
                         .padding(.bottom, 8)
@@ -390,8 +400,7 @@ public struct AgentScreen: View {
                         ThinkingAwareResultContent(
                             content: content,
                             isGenerating: isCurrentMsgGenerating,
-                            preferThinkingWhileStreaming: preferThinking,
-                            useChatRenderer: true
+                            preferThinkingWhileStreaming: preferThinking
                         )
                     }
                 }
@@ -630,6 +639,8 @@ private struct AgentSendButtonLabel: View {
             .frame(width: 32, height: 32)
             .background(isGenerating ? Color.red.opacity(0.8) : Color.white)
             .clipShape(Circle())
+            .accessibilityIdentifier("agent_send_button")
+            .automationValue(isGenerating ? "generating" : "idle")
     }
 }
 

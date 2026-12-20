@@ -1,7 +1,8 @@
 import Foundation
 import SwiftUI
 import UIKit
-import ModelZoo
+@preconcurrency import ModelZoo
+@preconcurrency import MediaGenerationKit
 
 final class LLMHubAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
@@ -46,6 +47,25 @@ struct LLMHubApp: App {
             FileHandle.standardError.write(data)
         }
         NSLog("[LLMHub] App launched")
+        // Before anything reads a model: models live only in the App Group folder. The model folders of earlier
+        // versions are deleted once (no migration; those models are downloaded again), then the download records are
+        // corrected from the files that are really there. Chats and generated media are kept.
+        if ModelStorage.removeLegacyModelFolders() {
+            Task { @MainActor in
+                let downloads = ModelDownloadViewModel.shared
+                _ = await downloads.syncWithFiles()
+                // Imports whose files were in the deleted folders.
+                for model in downloads.models where model.source == "Custom" && !ModelData.isModelFullyAvailableLocally(model) {
+                    downloads.deleteModel(model.id)
+                }
+            }
+        }
+        AppleFoundationModelAvailability.dropImplausibleSavedContexts()
+        // Draw Things reads and writes its model files in the same folder. Set through MediaGenerationKit's shared
+        // environment: it points ModelZoo at Documents/Models when first used and again before every generation, so
+        // setting ModelZoo alone sent image and video models to the old folder after the App Group move.
+        MediaGenerationEnvironment.default.externalUrls = [ModelStorage.root]
+        ModelZoo.isExternalUrlsPreferred = true
         #if DEBUG
         Task { @MainActor in DeviceSelfTests.runFromLaunchArguments() }
         #endif
@@ -70,6 +90,10 @@ struct LLMHubApp: App {
         // App Store screenshot automation (LLMHubScreenshotUITests); inert unless driven.
         ScreenshotHooks.installLanguageObservers()
         ScreenshotHooks.startOutputServerIfRequested()
+        // Long generations in a screenshot run outlast Auto-Lock; keep the screen on while the tests drive the app.
+        if ScreenshotHooks.isActive {
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
         #endif
     }
 

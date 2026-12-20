@@ -32,10 +32,55 @@ enum GGUFLayerLimits {
     }
 
     private static func readInteger(from url: URL, suffix: String, offset: Int) -> Int? {
-        guard let handle = try? FileHandle(forReadingFrom: url),
-              let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.uint64Value else {
+        guard let header = header(of: url),
+              let architecture = header.architecture,
+              let count = header.integers["\(architecture).\(suffix)"],
+              count > 0, count <= UInt64(Int.max - offset) else { return nil }
+        // Full layer offload includes the output layer; context length needs no offset.
+        return Int(count) + offset
+    }
+
+    /// The architecture and integer metadata of a GGUF header.
+    private struct Header: Sendable {
+        var architecture: String?
+        var integers: [String: UInt64] = [:]
+    }
+
+    /// Reads the whole header once per file (cached while the file's size and date stay the same): a settings sheet
+    /// asks for block count, loop count, context length and expert count, and a missing key (loop.count, expert_count)
+    /// meant walking past the tokenizer's ~262k strings again for each one.
+    private static func header(of url: URL) -> Header? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.uint64Value else {
             return nil
         }
+        let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let cacheKey = "\(url.path)|\(size)|\(modified)"
+        if let cached = cache.value(for: cacheKey) { return cached }
+        let header = readHeader(from: url, size: size)
+        cache.store(header, for: cacheKey)
+        return header
+    }
+
+    private static let cache = HeaderCache()
+
+    private final class HeaderCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String: Header?] = [:]
+
+        func value(for key: String) -> Header?? {
+            lock.lock(); defer { lock.unlock() }
+            return values[key]
+        }
+
+        func store(_ value: Header?, for key: String) {
+            lock.lock(); defer { lock.unlock() }
+            values[key] = value
+        }
+    }
+
+    private static func readHeader(from url: URL, size: UInt64) -> Header? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
         do {
             let reader = Reader(handle: handle, size: size)
@@ -44,57 +89,106 @@ enum GGUFLayerLimits {
             _ = try reader.number(8) // tensor count
             let keyCount = try reader.number(8)
             guard keyCount <= 1_000_000 else { return nil }
-            var architecture: String?
-            var metadataValues: [String: UInt64] = [:]
+            var header = Header()
             for _ in 0..<keyCount {
                 let key = try reader.string()
                 let type = try reader.number(4)
                 if key == "general.architecture", type == 8 {
-                    architecture = try reader.string()
-                } else if key.hasSuffix(".\(suffix)"), type == 4 || type == 10 {
-                    metadataValues[key] = try reader.number(type == 4 ? 4 : 8)
+                    header.architecture = try reader.string()
+                } else if type == 4 || type == 10 {
+                    header.integers[key] = try reader.number(type == 4 ? 4 : 8)
                 } else {
                     try reader.skipValue(type)
                 }
-                if let architecture,
-                   let count = metadataValues["\(architecture).\(suffix)"],
-                   count > 0, count <= UInt64(Int.max - offset) {
-                    // Tokenizer arrays can occupy megabytes of metadata after this point.
-                    // The slider needs only this model limit, not the rest of the header.
-                    return Int(count) + offset
-                }
             }
-            guard let architecture,
-                  let count = metadataValues["\(architecture).\(suffix)"],
-                  count > 0, count <= UInt64(Int.max - offset) else { return nil }
-            // Full layer offload includes the output layer; context length needs no offset.
-            return Int(count) + offset
+            return header
         } catch {
             return nil
         }
     }
 
-    private struct Reader {
-        let handle: FileHandle
-        let size: UInt64
+    /// Reads the header through a 256 KB buffer. A tokenizer array holds up to ~262k strings; reading each length
+    /// with its own file read made one missing key (loop.count, expert_count) cost hundreds of thousands of reads.
+    private final class Reader {
+        private let handle: FileHandle
+        private let size: UInt64
+        private var buffer = Data()
+        private var bufferStart: UInt64 = 0
+        private(set) var position: UInt64 = 0
+        private static let chunkSize = 256 * 1024
+
+        init(handle: FileHandle, size: UInt64) {
+            self.handle = handle
+            self.size = size
+        }
+
+        private func fill(_ count: Int) throws {
+            guard count >= 0, position <= size, UInt64(count) <= size - position else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if position >= bufferStart, position + UInt64(count) <= bufferStart + UInt64(buffer.count) { return }
+            try handle.seek(toOffset: position)
+            let data = try handle.read(upToCount: max(count, Self.chunkSize)) ?? Data()
+            guard data.count >= count else { throw CocoaError(.fileReadCorruptFile) }
+            buffer = Data(data)
+            bufferStart = position
+        }
 
         func bytes(_ count: Int) throws -> Data {
-            let data = try handle.read(upToCount: count) ?? Data()
-            guard data.count == count else { throw CocoaError(.fileReadCorruptFile) }
+            try fill(count)
+            let start = Int(position - bufferStart)
+            let data = buffer.subdata(in: start..<(start + count))
+            position += UInt64(count)
             return data
         }
 
         func number(_ width: Int) throws -> UInt64 {
-            let data = try bytes(width)
-            return data.enumerated().reduce(UInt64(0)) { value, byte in
-                value | (UInt64(byte.element) << (byte.offset * 8))
+            try fill(width)
+            let start = Int(position - bufferStart)
+            let value = buffer.withUnsafeBytes { raw -> UInt64 in
+                var value: UInt64 = 0
+                for index in 0..<width {
+                    value |= UInt64(raw[start + index]) << (index * 8)
+                }
+                return value
             }
+            position += UInt64(width)
+            return value
         }
 
         func skip(_ count: UInt64) throws {
-            let offset = handle.offsetInFile
-            guard offset <= size, count <= size - offset else { throw CocoaError(.fileReadCorruptFile) }
-            try handle.seek(toOffset: offset + count)
+            guard position <= size, count <= size - position else { throw CocoaError(.fileReadCorruptFile) }
+            position += count
+        }
+
+        /// Skips `count` strings (8-byte length, then the bytes), walking the buffer directly: one call per string
+        /// cost seconds for a 262k-token vocabulary in a Debug build.
+        func skipStrings(_ count: UInt64) throws {
+            var remaining = count
+            while remaining > 0 {
+                try fill(8)
+                let start = Int(position - bufferStart)
+                let (skipped, end) = buffer.withUnsafeBytes { raw -> (UInt64, Int) in
+                    var cursor = start
+                    var skipped: UInt64 = 0
+                    while skipped < remaining && cursor + 8 <= raw.count {
+                        var length: UInt64 = 0
+                        for index in 0..<8 { length |= UInt64(raw[cursor + index]) << (index * 8) }
+                        // A string running past the buffer is skipped below, through the bounds-checked path.
+                        guard length <= UInt64(raw.count - cursor - 8) else { break }
+                        cursor += 8 + Int(length)
+                        skipped += 1
+                    }
+                    return (skipped, cursor)
+                }
+                if skipped == 0 {
+                    try skip(number(8))
+                    remaining -= 1
+                } else {
+                    position += UInt64(end - start)
+                    remaining -= skipped
+                }
+            }
         }
 
         func string() throws -> String {
@@ -126,11 +220,11 @@ enum GGUFLayerLimits {
                 default: throw CocoaError(.fileReadCorruptFile)
                 }
                 if width > 0 {
-                    guard count <= (size - handle.offsetInFile) / width else { throw CocoaError(.fileReadCorruptFile) }
+                    guard count <= (size - position) / width else { throw CocoaError(.fileReadCorruptFile) }
                     try skip(count * width)
                 } else {
                     guard count <= 1_000_000 else { throw CocoaError(.fileReadCorruptFile) }
-                    for _ in 0..<count { try skip(number(8)) }
+                    try skipStrings(count)
                 }
             default: throw CocoaError(.fileReadCorruptFile)
             }
@@ -151,6 +245,8 @@ struct ChatSettingsSheet: View {
     @State private var flashStreamingActive = false
     @State private var gpuLayerLimit: Double = 999
     @State private var cachedModels: [AIModel] = []
+    /// File facts about the selected model (GGUF header limits, projector present), read off the main thread.
+    @State private var fileInfo: FeatureModelFileInfo?
     
     var body: some View {
         NavigationView {
@@ -199,6 +295,7 @@ struct ChatSettingsSheet: View {
                                     // ensure it aligns properly and can shrink
                                     .multilineTextAlignment(.trailing)
                                 }
+                                .accessibilityIdentifier("chat_settings_model_menu")
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -222,14 +319,23 @@ struct ChatSettingsSheet: View {
                             }
                             .padding(.bottom, 8)
                             
-                            ConfigSlider(title: settings.localized("context_window_size"), value: $draftContextWindow, range: 1...modelMaxContextWindow, format: "%.0f", subtitle: "max \(Int(modelMaxContextWindow))", step: 1, onCommit: applyDraftToViewModel)
+                            if let modelMaxContextWindow {
+                                ConfigSlider(title: settings.localized("context_window_size"), value: $draftContextWindow, range: 1...modelMaxContextWindow, format: "%.0f", subtitle: "max \(Int(modelMaxContextWindow))", step: 1, onCommit: applyDraftToViewModel)
+                            } else {
+                                // Same size while the model file's limit is read.
+                                ConfigSlider(title: settings.localized("context_window_size"), value: .constant(1), range: 1...2, format: "%.0f", subtitle: " ", step: 1, onCommit: {})
+                                    .disabled(true)
+                                    .opacity(0)
+                                    .accessibilityHidden(true)
+                            }
                             ConfigSlider(title: settings.localized("top_k"), value: $draftTopK, range: 1...256, format: "%.0f", onCommit: applyDraftToViewModel)
                             ConfigSlider(title: settings.localized("top_p"), value: $draftTopP, range: 0...1, format: "%.2f", onCommit: applyDraftToViewModel)
                             ConfigSlider(title: settings.localized("temperature"), value: $draftTemperature, range: 0...2, format: "%.2f", onCommit: applyDraftToViewModel)
 
                             if let model = currentModel, model.modelFormat == .gguf {
                                 // A flash-streamed MoE model reads the prompt on the GPU and decodes on the CPU: no layers setting.
-                                if !flashStreamingActive {
+                                // Shown once the file's layer count is read, never with the 999 placeholder.
+                                if !flashStreamingActive && selectedFileInfo != nil {
                                     GPULayersSlider(
                                         value: $gpuLayersTemp,
                                         maxLayers: gpuLayerLimit,
@@ -296,8 +402,11 @@ struct ChatSettingsSheet: View {
                         .shadow(color: .black.opacity(0.3), radius: 12, x: 0, y: 8)
 
                         // Modality Toggle Tiles
-                        let visionAvailable = currentModel.map { $0.supportsVision && LLMBackend.shared.isVisionProjectorAvailable(for: $0) } ?? false
-                        if let model = currentModel, (visionAvailable || model.supportsAudio || model.supportsThinking) {
+                        let visionAvailable = (currentModel?.supportsVision ?? false) && (selectedFileInfo?.visionAvailable ?? false)
+                        // LFM3 Audio / Omni hear through their projector: the same check as vision.
+                        let audioAvailable = (currentModel?.supportsAudio ?? false)
+                            && (!(currentModel?.isLfm3Speech ?? false) || (selectedFileInfo?.visionAvailable ?? false))
+                        if let model = currentModel, (visionAvailable || audioAvailable || model.supportsThinking) {
                             VStack(alignment: .leading, spacing: 16) {
                                 HStack {
                                     Image(systemName: "sparkles")
@@ -308,11 +417,24 @@ struct ChatSettingsSheet: View {
                                 }
                                 .padding(.bottom, 4)
                                 
-                                if visionAvailable {
-                                    ToggleTile(title: settings.localized("enable_vision"), isOn: $vm.enableVision, icon: "eye.fill")
-                                }
-                                if model.supportsAudio {
-                                    ToggleTile(title: settings.localized("enable_audio"), isOn: $vm.enableAudio, icon: "mic.fill")
+                                // A GGUF model's projector holds its vision and audio encoders together and llama.cpp
+                                // loads it whole, so one switch turns both on or off.
+                                if model.modelFormat == .gguf && visionAvailable && audioAvailable {
+                                    ToggleTile(
+                                        title: settings.localized("enable_vision_audio"),
+                                        isOn: Binding(
+                                            get: { vm.enableVision && vm.enableAudio },
+                                            set: { vm.enableVision = $0; vm.enableAudio = $0 }
+                                        ),
+                                        icon: "eye.fill"
+                                    )
+                                } else {
+                                    if visionAvailable {
+                                        ToggleTile(title: settings.localized("enable_vision"), isOn: $vm.enableVision, icon: "eye.fill")
+                                    }
+                                    if audioAvailable {
+                                        ToggleTile(title: settings.localized("enable_audio"), isOn: $vm.enableAudio, icon: "mic.fill")
+                                    }
                                 }
                                 if model.supportsThinking, let family = ThinkingLevels.family(model.name) {
                                     ThinkingLevelTile(family: family, enableThinking: $vm.enableThinking)
@@ -364,6 +486,7 @@ struct ChatSettingsSheet: View {
                             }
                             .liquidGlassPrimaryButton(cornerRadius: 14)
                             .disabled(vm.isBackendLoading || vm.selectedModelName == settings.localized("no_model_selected"))
+                            .accessibilityIdentifier("chat_settings_load_button")
                             
                             if vm.loadedModelName != nil {
                                 Button(action: {
@@ -398,6 +521,7 @@ struct ChatSettingsSheet: View {
                         applyDraftToViewModel()
                         dismiss()
                     }
+                    .accessibilityIdentifier("chat_settings_done_button")
                 }
             }
             .onAppear {
@@ -406,22 +530,16 @@ struct ChatSettingsSheet: View {
             .onChange(of: vm.selectedModelName) { _, _ in
                 syncDraftFromViewModel()
             }
+            .task(id: vm.selectedModelName) {
+                await loadSelectedModelFileInfo()
+            }
         }
     }
     
+    /// From the download manager's state; checking every model's files here held the sheet up as it opened.
     private var downloadedModels: [AIModel] {
-        let legacyModelsDir: URL? = {
-            guard let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
-            return documentsDir.appendingPathComponent("models")
-        }()
-
-        var models = ModelData.allModels().filter { model in
-            if model.isDependencyOnly { return false }
-            if model.name.hasPrefix("Translate Gemma") { return false }
-            if !model.isLanguageModel { return false }
-
-            guard ModelData.isModelFullyAvailableLocally(model) else { return false }
-            return true
+        var models = DownloadedModelCatalog.downloaded().filter { model in
+            !model.name.hasPrefix("Translate Gemma") && model.isLanguageModel
         }
 
         if let appleModel = appleFoundationModelIfAvailable(),
@@ -433,6 +551,9 @@ struct ChatSettingsSheet: View {
     }
     
     private var currentModel: AIModel? {
+        if let model = cachedModels.first(where: { $0.name == vm.selectedModelName }) {
+            return model
+        }
         if let model = ModelData.allModels().first(where: { $0.name == vm.selectedModelName }) {
             return model
         }
@@ -442,19 +563,42 @@ struct ChatSettingsSheet: View {
         return nil
     }
 
-    private var modelMaxContextWindow: Double {
-        guard let currentModel else { return 4096 }
-        let cap = LLMBackend.shared.modelMaxContextWindow(for: currentModel)
-        if cap > 0 { return Double(cap) }
-        let advertised = currentModel.contextWindowSize > 0 ? currentModel.contextWindowSize : 4096
-        return Double(max(1, advertised))
+    private var selectedFileInfo: FeatureModelFileInfo? {
+        guard let fileInfo, fileInfo.modelName == vm.selectedModelName else { return nil }
+        return fileInfo
     }
 
+    /// Nil until a GGUF model's header has been read in the background.
+    private var modelMaxContextWindow: Double? {
+        guard let currentModel else { return 4096 }
+        let advertised = Double(max(1, currentModel.contextWindowSize > 0 ? currentModel.contextWindowSize : 4096))
+        guard currentModel.modelFormat == .gguf else { return advertised }
+        guard let cap = selectedFileInfo?.contextCap else { return nil }
+        return cap > 0 ? Double(cap) : advertised
+    }
 
-    private var contextWindowStep: Double {
-        let maxWindow = max(1, Int(modelMaxContextWindow))
-        let raw = max(1, maxWindow / 1024)
-        return Double(raw)
+    /// Reads the selected model's GGUF header and projector files off the main thread, then applies the context cap
+    /// and GPU layer limit.
+    private func loadSelectedModelFileInfo() async {
+        guard let model = currentModel else { return }
+        let name = model.name
+        let info = await Task.detached(priority: .userInitiated) {
+            FeatureModelFileInfo(
+                modelName: name,
+                contextCap: ModelFileLookup.modelMaxContextWindow(for: model),
+                gpuLayerLimit: model.modelFormat == .gguf ? ModelFileLookup.modelMaxGpuLayers(for: model) : GGUFLayerLimits.unknown,
+                // The projector check, also for an LFM3 speech model, which hears through its projector.
+                visionAvailable: (model.supportsVision || model.isLfm3Speech) && ModelFileLookup.isVisionProjectorAvailable(for: model)
+            )
+        }.value
+        guard !Task.isCancelled, name == vm.selectedModelName else { return }
+        fileInfo = info
+        if let cap = modelMaxContextWindow {
+            draftContextWindow = min(max(1, draftContextWindow), cap)
+        }
+        if model.modelFormat == .gguf {
+            loadInitialGpuLayers(limit: info.gpuLayerLimit, for: model)
+        }
     }
 
 
@@ -465,19 +609,20 @@ struct ChatSettingsSheet: View {
            !cachedModels.contains(where: { $0.name == vm.selectedModelName }) {
             vm.selectedModelName = cachedModels.first?.name ?? settings.localized("no_model_selected")
         }
-        draftContextWindow = min(max(1, vm.contextWindow), modelMaxContextWindow)
+        // The cap of a GGUF model is applied when its header has been read (loadSelectedModelFileInfo).
+        draftContextWindow = modelMaxContextWindow.map { min(max(1, vm.contextWindow), $0) } ?? max(1, vm.contextWindow)
         draftTopK = min(max(1, vm.topK), 256)
         draftTopP = min(max(0, vm.topP), 1)
         draftTemperature = min(max(0, vm.temperature), 2)
         draftSystemPrompt = vm.systemPrompt
-        loadInitialGpuLayers()
+        if let currentModel, let info = selectedFileInfo, currentModel.modelFormat == .gguf {
+            loadInitialGpuLayers(limit: info.gpuLayerLimit, for: currentModel)
+        }
     }
 
-    private func loadInitialGpuLayers() {
-        guard let currentModel = currentModel else { return }
-        let limit = LLMBackend.shared.modelMaxGpuLayers(for: currentModel)
+    private func loadInitialGpuLayers(limit: Int, for currentModel: AIModel) {
         gpuLayerLimit = Double(limit)
-        let key = "gpu_layers_\(currentModel.id)"
+        let key = LLMBackend.gpuLayersKey(for: currentModel, scope: nil)
         if UserDefaults.standard.object(forKey: key) != nil {
             let stored = UserDefaults.standard.integer(forKey: key)
             if stored == 999 || stored == 99 || (limit != GGUFLayerLimits.unknown && stored > limit) {
@@ -494,13 +639,13 @@ struct ChatSettingsSheet: View {
 
     private func saveGpuLayers(_ value: Double) {
         guard let currentModel = currentModel else { return }
-        let key = "gpu_layers_\(currentModel.id)"
+        let key = LLMBackend.gpuLayersKey(for: currentModel, scope: nil)
         let intValue = Int32(min(max(0, value), gpuLayerLimit))
         UserDefaults.standard.set(intValue, forKey: key)
 
     }
     private func applyDraftToViewModel() {
-        let clampedContext = min(max(1, draftContextWindow), modelMaxContextWindow)
+        let clampedContext = modelMaxContextWindow.map { min(max(1, draftContextWindow), $0) } ?? max(1, draftContextWindow)
         let clampedTopK = min(max(1, draftTopK), 256)
         let clampedTopP = min(max(0, draftTopP), 1)
         let clampedTemperature = min(max(0, draftTemperature), 2)
@@ -520,7 +665,7 @@ struct ChatSettingsSheet: View {
     }
 
     private func resetAllConfigsToDefaults() {
-        draftContextWindow = min(4096, modelMaxContextWindow)
+        draftContextWindow = min(4096, modelMaxContextWindow ?? 4096)
         draftTopK = 64
         draftTopP = 0.95
         draftTemperature = 1.0
@@ -528,16 +673,11 @@ struct ChatSettingsSheet: View {
         applyDraftToViewModel()
     }
 
-    private var draftedModels: [AIModel] {
-        cachedModels
-    }
-
     @MainActor
     private func appleFoundationModelIfAvailable() -> AIModel? {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
-            let model = SystemLanguageModel.default
-            guard model.isAvailable else { return nil }
+            guard let contextSize = AppleFoundationModelAvailability.contextSize() else { return nil }
 
             return AIModel(
                 id: "apple.foundation.system",
@@ -552,7 +692,7 @@ struct ChatSettingsSheet: View {
                 supportsThinking: false,
                 supportsGpu: true,
                 requirements: ModelRequirements(minRamGB: 8, recommendedRamGB: 8),
-                contextWindowSize: max(1, model.contextSize),
+                contextWindowSize: max(1, contextSize),
                 modelFormat: .platform,
                 additionalFiles: []
             )
@@ -635,6 +775,7 @@ struct GPULayersSlider: View {
                     .font(.system(.subheadline, design: .monospaced))
                     .fontWeight(.bold)
                     .foregroundColor(.white.opacity(0.92))
+                    .accessibilityIdentifier("gpu_layers_value")
             }
             Slider(
                 value: $value,
@@ -647,6 +788,7 @@ struct GPULayersSlider: View {
                 }
             )
             .tint(ApolloPalette.accentStrong)
+            .accessibilityIdentifier("gpu_layers_slider")
         }
     }
 }
@@ -657,6 +799,8 @@ struct GPULayersSlider: View {
 struct FlashStreamingToggle: View {
     let model: AIModel
     @Binding var active: Bool
+    /// The feature whose setting this is (ModelSettingsScope); nil is AI Chat.
+    var scope: String? = nil
     @EnvironmentObject var settings: AppSettings
     @State private var isMoe = false
     @State private var isOn = true
@@ -671,7 +815,7 @@ struct FlashStreamingToggle: View {
                     icon: "internaldrive"
                 )
                 .onChange(of: isOn) { _, value in
-                    UserDefaults.standard.set(value, forKey: LLMBackend.flashStreamingKey(for: model))
+                    UserDefaults.standard.set(value, forKey: LLMBackend.flashStreamingKey(for: model, scope: scope))
                     active = isMoe && value
                 }
             } else {
@@ -681,10 +825,13 @@ struct FlashStreamingToggle: View {
             }
         }
         .task(id: model.id) {
-            let key = LLMBackend.flashStreamingKey(for: model)
+            let key = LLMBackend.flashStreamingKey(for: model, scope: scope)
             isOn = UserDefaults.standard.object(forKey: key) as? Bool ?? true
-            guard let path = try? LLMBackend.shared.resolveModelGGUFPath(for: model) else { isMoe = false; active = false; return }
-            isMoe = await Task.detached(priority: .utility) { GGUFLayerLimits.isMoe(URL(fileURLWithPath: path)) }.value
+            // Finding the file and reading its header both touch storage: keep them off the main thread.
+            isMoe = await Task.detached(priority: .utility) {
+                guard let path = try? ModelFileLookup.resolveModelGGUFPath(for: model) else { return false }
+                return GGUFLayerLimits.isMoe(URL(fileURLWithPath: path))
+            }.value
             active = isMoe && isOn
         }
     }
@@ -729,12 +876,15 @@ struct ThinkingLevelTile: View {
     @EnvironmentObject var settings: AppSettings
     let family: ThinkingLevels.Family
     @Binding var enableThinking: Bool
+    /// The feature whose level this is (ModelSettingsScope); nil is AI Chat.
+    let scope: String?
     @State private var effort: Double
 
-    init(family: ThinkingLevels.Family, enableThinking: Binding<Bool>) {
+    init(family: ThinkingLevels.Family, enableThinking: Binding<Bool>, scope: String? = nil) {
         self.family = family
+        self.scope = scope
         _enableThinking = enableThinking
-        _effort = State(initialValue: ThinkingLevels.savedEffort(family))
+        _effort = State(initialValue: ThinkingLevels.savedEffort(family, scope: scope))
     }
 
     private var levels: [ThinkingLevels.Level] { ThinkingLevels.levels(family) }
@@ -759,7 +909,7 @@ struct ThinkingLevelTile: View {
                         enableThinking = index > 0
                         if index > 0 {
                             effort = level.effort
-                            ThinkingLevels.setSavedEffort(family, level.effort)
+                            ThinkingLevels.setSavedEffort(family, level.effort, scope: scope)
                         }
                     } label: {
                         if index == selected {

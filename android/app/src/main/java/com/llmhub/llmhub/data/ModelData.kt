@@ -15,8 +15,29 @@ object DeviceInfo {
     @Volatile var hasVulkan12 = true
         private set
 
+    /** Total RAM as Android reports it, below the marketed size (a "12 GB" Tab S9+ shows 10.9 GiB). 0 until [init]. */
+    @Volatile var totalRamBytes = 0L
+        private set
+
     fun init(context: Context) {
         hasVulkan12 = context.packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x402000)
+        val memory = android.app.ActivityManager.MemoryInfo()
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.getMemoryInfo(memory)
+        totalRamBytes = memory.totalMem
+    }
+
+    /** Sizes phones are sold with, in GB. */
+    private val NOMINAL_RAM_SIZES = listOf(1, 2, 3, 4, 6, 8, 10, 12, 16, 18, 20, 24, 32, 48, 64)
+
+    /**
+     * The RAM the phone is sold with (8, 12, 16 GB ...), 0 until [init]. Android reports less than that size
+     * because of memory the system reserves: an "8 GB" Galaxy A56 shows 7.25 GiB, a "12 GB" Tab S9+ 10.9 GiB and a
+     * "16 GB" phone about 14.5 to 15.5 GiB. So the reported size is rounded up to the next size phones are sold with.
+     */
+    fun nominalRamGB(): Int {
+        if (totalRamBytes <= 0L) return 0
+        val gib = totalRamBytes / (1024.0 * 1024 * 1024)
+        return NOMINAL_RAM_SIZES.firstOrNull { gib <= it } ?: kotlin.math.ceil(gib).toInt()
     }
     /**
      * Unit tests only: the SoC to report instead of the device's. DownloadLinksExportTest sets it to list the
@@ -49,13 +70,22 @@ object DeviceInfo {
 
     private val TENSOR_GENERATION = Regex("""Tensor G(\d+)""", RegexOption.IGNORE_CASE)
 
+    /** Samsung Exynos devices (SoC models s5e..., e.g. s5e9945 for the Exynos 2400). */
+    fun isExynos(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
+        return Build.SOC_MANUFACTURER.orEmpty().equals("Samsung", ignoreCase = true) ||
+            Build.SOC_MODEL.orEmpty().startsWith("s5e", ignoreCase = true) ||
+            Build.SOC_MODEL.orEmpty().contains("exynos", ignoreCase = true)
+    }
+
     /** Snapdragon (Adreno) devices, where ggml's Vulkan backend is not usable. */
     fun isSnapdragon(): Boolean {
+        // Null-safe: the Build fields are null off-device (JVM unit tests that build the catalog).
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            Build.SOC_MANUFACTURER.contains("qualcomm", ignoreCase = true)
+            Build.SOC_MANUFACTURER.orEmpty().contains("qualcomm", ignoreCase = true)
         ) return true
-        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL else ""
-        return listOf(soc, Build.HARDWARE, Build.BOARD).any { identifier ->
+        val soc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Build.SOC_MODEL.orEmpty() else ""
+        return listOf(soc, Build.HARDWARE.orEmpty(), Build.BOARD.orEmpty()).any { identifier ->
             identifier.startsWith("SM", ignoreCase = true) ||
                 identifier.startsWith("SDM", ignoreCase = true) ||
                 identifier.startsWith("MSM", ignoreCase = true) ||
@@ -94,18 +124,53 @@ object DeviceInfo {
         return chipsetModelSuffixes[soc] ?: if (soc.startsWith("SM")) "min" else null
     }
 
+    // Snapdragons below Hexagon V68 (SoC model names): the QNN upscalers need V68 or newer.
+    // 855/860, 865/870, 765/765G, 750G, 730/730G/732G, 720G, 690, 695, 680, 678/675, 665, 662, 480, 460.
+    private val preV68Snapdragons = setOf(
+        "SM8150", "SM8150P", "SM8250", "SM8250P", "SM7250", "SM7225", "SM7150", "SM7125",
+        "SM6350", "SM6375", "SM6225", "SM6150", "SM6125", "SM6115", "SM4350", "SM4250",
+    )
+
+    /**
+     * Snapdragons whose Hexagon NPU runs the QNN upscalers: V68 or newer. The 8 Gen chips get their own
+     * builds; other SM chips with V68+ (6 Gen 4, 7 Gen 4, 778G, ...) get the generic "min" build. SDM/MSM chips and the
+     * SM chips in preV68Snapdragons are older and cannot run them.
+     */
+    fun hasQnnImageNpu(): Boolean {
+        if (!isSnapdragon()) return false
+        val soc = getDeviceSoc().uppercase()
+        return soc.startsWith("SM") && soc !in preV68Snapdragons
+    }
+
     // Snapdragon chips that default speech recognition to an accelerator and get the GGUF NPU badge. The list
     // dates from WhisperKit (gone), whose QNN 2.34 runtime had no Hexagon v85, hence no 8gen6.
     fun isQualcommNpuSupported(): Boolean {
         return getChipsetSuffix() in setOf("888", "8gen1", "8gen2", "8gen3", "8gen4", "8gen5", "7gen4")
     }
 
-    /** llama.cpp b12631 ships Hexagon HTP kernels for v73/v75/v79/v81/v85 (SM8950 and SM8975, the 8 Elite Gen 6 chips, are v85), not v69. */
-    fun isLlamaCppHexagonSupported(): Boolean = getDeviceSoc() in setOf(
+    /** Flagship Snapdragons (8 Gen 2 and newer), where the Hexagon NPU paths were first tested. */
+    private val hexagonFlagshipSocs = setOf(
         "SM8550", "SM8550P", "QCS8550", "QCM8550",
         "SM8650", "SM8650P", "SM8750", "SM8750P",
         "SM8845", "SM8850", "SM8850P", "SM8950", "SM8975",
     )
+
+    /**
+     * Non-flagship Snapdragons with a Hexagon v73 or newer NPU, the 8 Gen 2 generation onward: 8s Gen 3 (SM8635),
+     * 7+ Gen 3 (SM7675), 7 Gen 3 (SM7550), 7s Gen 3 and 7s Gen 4 (SM7635), 6 Gen 4 (SM6650), 8s Gen 4 (SM8735) and
+     * 7 Gen 4 (SM7750). Tested on the razr plus 2024 (SM8635) and Nothing Phone (4a) (SM7635): GGUF runs on the NPU
+     * and answers short prompts, but a prompt decoded in several batches can come out garbled.
+     */
+    private val hexagonMidRangeSocs = setOf(
+        "SM8635", "SM8635P", "SM7675", "SM7675P", "SM7550", "SM7550P", "SM7635", "SM7635P",
+        "SM6650", "SM6650P", "SM8735", "SM8735P", "SM7750", "SM7750P",
+    )
+
+    /** llama.cpp b12973 ships Hexagon HTP kernels for v73/v75/v79/v81/v85 (SM8950 and SM8975, the 8 Elite Gen 6 chips, are v85), not v69. */
+    fun isLlamaCppHexagonSupported(): Boolean = getDeviceSoc().uppercase().let { it in hexagonFlagshipSocs || it in hexagonMidRangeSocs }
+
+    /** Whisper on the NPU stays on the flagships it was tested on. */
+    fun isWhisperHexagonSupported(): Boolean = getDeviceSoc().uppercase() in hexagonFlagshipSocs
 
     /**
      * Snapdragons where GGUF models run on the GPU: LlamaCppInferenceService uses the OpenCL backend only when the CPU
@@ -113,6 +178,25 @@ object DeviceInfo {
      * HWCAP_ILRCPC bit from /proc/cpuinfo ("ilrcpc") so the model catalog can check it without loading llama.cpp.
      */
     fun isGgufGpuSupported(): Boolean = isSnapdragon() && hasIlrcpc
+
+    /**
+     * Snapdragons where GGUF models get no GPU option: the Snapdragon llama.cpp runtime needs ILRCPC (ARMv8.4, first
+     * in the ARMv9 Snapdragons: 8 Gen 1, 7 Gen 1 and newer). This hides it on the 888 (Galaxy S21 Ultra, Remote Test
+     * Lab, 2026-12-03), 870, 855 and older, where old Adreno OpenCL drivers can crash on the GPU (Play vitals 4.7.2).
+     */
+    fun isGgufGpuBlockedChip(): Boolean = isSnapdragon() && !hasIlrcpc
+
+    /** Whether the model settings offer the GPU for [model] on this device. */
+    fun offersGpu(model: LLMModel?): Boolean =
+        model?.supportsGpu == true && !(model.modelFormat == "gguf" && isGgufGpuBlockedChip()) && !gpuOutOfMemory(model)
+
+    /**
+     * Phi-4 Mini (LiteRT-LM, 3.9 GB INT8) on the GPU runs out of memory on 8 GB phones: killed on a Galaxy A56, Pixel 8
+     * and Galaxy S23, native crash on a Pixel 7, while the same Snapdragon 8 Gen 2 passes on a 12 GB Tab S9+ (2026-12-09).
+     * Up to 8 GB it runs on the CPU only. Unknown RAM (0) keeps the GPU.
+     */
+    private fun gpuOutOfMemory(model: LLMModel): Boolean =
+        model.modelFormat == "litertlm" && model.name.startsWith("Phi-4 Mini") && nominalRamGB() in 1..8
 
     private val hasIlrcpc: Boolean by lazy {
         runCatching {
@@ -134,10 +218,17 @@ object DeviceInfo {
      * (e.g. `embeddinggemma-2-740m_Qualcomm_SM8650.litertlm`), or null when no
      * NPU build exists for this device.
      */
+    /**
+     * Tensor G5 NPU builds need Android 17's system TPU runtime. On a Pixel 10 with Android 16 every one failed to load
+     * on BrowserStack (2026-12-03): LiteRT's Google Tensor dispatch returns no hooks and the runtime reports "Unsupported
+     * graph version 7, runtime supports up to 6" (Gemma 3 1B, Gemma 4 E2B, EmbeddingGemma 2, Stable Diffusion, video).
+     */
+    fun tensorNpuRuntimeReady(): Boolean = !isTensorG5() || Build.VERSION.SDK_INT >= 37
+
     fun getEmbeddingGemma2NpuTag(): String? {
         val soc = getDeviceSoc().uppercase().replace(Regex("[^A-Z0-9]"), "")
         return when (soc) {
-            "TENSORG5" -> "Google_Tensor_G5"
+            "TENSORG5" -> "Google_Tensor_G5".takeIf { tensorNpuRuntimeReady() }
             "TENSORG6" -> "Google_Tensor_G6"
             "SM8550", "SM8550P" -> "Qualcomm_SM8550"
             "SM8650", "SM8650P" -> "Qualcomm_SM8650"
@@ -153,21 +244,18 @@ object DeviceInfo {
     }
 
     /**
-     * Normalize chipset suffix for SD QNN package naming.
-     * Current hosted SD-QNN variants are keyed as 8gen1 and 8gen2, where 8gen2 is
-     * also used for newer chips (8gen3/8gen4/8s/Elite class) for compatibility.
+     * [getEmbeddingGemma2NpuTag] plus the 8 Elite Gen 6 chips, for the models we compile for them ourselves
+     * (Parakeet Ultra, Bark 3.0, EmbeddingGemma 2). Google ships no build for these chips, so Gemma 3 1B and
+     * Gemma 4 E2B keep [getEmbeddingGemma2NpuTag].
      */
-    fun getSdQnnPackageSuffix(): String {
-        return when (getChipsetSuffix()) {
-            "8gen1" -> "8gen1"
-            // 8gen6 (v85) runs the 8gen2 context binaries through QAIRT 2.52 (SDBackendService).
-            "8gen2", "8gen3", "8gen4", "8gen5", "8gen6" -> "8gen2"
-            else -> "min"
-        }
+    fun getNpuTagWithGen6(): String? = getEmbeddingGemma2NpuTag() ?: when (getDeviceSoc().uppercase().replace(Regex("[^A-Z0-9]"), "")) {
+        "SM8950" -> "Qualcomm_SM8950"
+        "SM8975" -> "Qualcomm_SM8975"
+        else -> null
     }
 
     /** Hexagon v85 and newer: QNN 2.28 (assets/qnnlibs) cannot drive the HTP; QAIRT 2.52 can. */
-    fun needsQairtForQnn(): Boolean = getChipsetSuffix() == "8gen6"
+    fun needsQairtForQnn(): Boolean = true
 
     /**
      * Normalize chipset suffix specifically for Hugging Face upscaler models path.
@@ -267,778 +355,27 @@ object ModelData {
         )
     )
 
-    private val sdxlModels = listOf(
+    /**
+     * Background Remover models, run with LiteRT CompiledModel on the GPU with automatic CPU fallback (no NPU).
+     * Stored in files/bg_removal_models/<safe name>/model.tflite (see BgRemovalModels).
+     */
+    val bgRemovalModels = listOf(
         LLMModel(
-            name = "Anikawa V4 (NPU)",
-            description = "Anikawa V4 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/anikawa_v4_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3729112783L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
+            name = BgRemovalModels.ORMBG_NAME,
+            description = "ormbg background remover powered by LiteRT. Cuts out the subject at 1024x1024 and keeps fine edges, GPU with automatic CPU fallback (slow on CPU). ~176 MB download.",
+            url = "https://huggingface.co/litert-community/ormbg-LiteRT/resolve/8dfdacc4ebceafd4d55195fdbd3baf8470610518/ormbg.tflite",
+            category = BgRemovalModels.CATEGORY,
+            sizeBytes = 176240148L,
+            source = "litert-community/ormbg-LiteRT (schirrmacher/ormbg, Apache-2.0)",
             supportsVision = false,
             supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
             contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Animagine V4 (NPU)",
-            description = "Animagine V4 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/animagine_v4_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3752469362L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Chenkinnoob V0.5 DMD2 (NPU)",
-            description = "Chenkinnoob V0.5 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.22 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/chenkinnoob_v0.5_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3456740577L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Chenkinnoob V0.5 (NPU)",
-            description = "Chenkinnoob V0.5 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.21 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/chenkinnoob_v0.5_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3448038228L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Counterfeit V2.5 (NPU)",
-            description = "Counterfeit V2.5 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/counterfeit_v2.5_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3750506037L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Cyber Realistic V10 DMD2 (NPU)",
-            description = "Cyber Realistic V10 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/cyber_realistic_v10_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3745395451L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Cyber Realistic V10 (NPU)",
-            description = "Cyber Realistic V10 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/cyber_realistic_v10_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3745235842L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Dreamshaper (NPU)",
-            description = "Dreamshaper SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.50 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/dreamshaper_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3753755544L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Epic Realism (NPU)",
-            description = "Epic Realism SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.26 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/epic_realism_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3502991005L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Furrytoonmix V3 (NPU)",
-            description = "Furrytoonmix V3 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/furrytoonmix_v3_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3728917179L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Gonzalomo V7 DMD2 (NPU)",
-            description = "Gonzalomo V7 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/gonzalomo_v7_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3746696804L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Gonzalomo V7 (NPU)",
-            description = "Gonzalomo V7 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/gonzalomo_v7_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3748103946L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Illustrij V21 (NPU)",
-            description = "Illustrij V21 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.46 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/illustrij_v21_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3716099909L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Illustrious V16 DMD2 (NPU)",
-            description = "Illustrious V16 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/illustrious_v16_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3722127035L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Illustrious V16 (NPU)",
-            description = "Illustrious V16 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/illustrious_v16_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3726876852L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Illustrious V17 DMD2 (NPU)",
-            description = "Illustrious V17 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.46 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/illustrious_v17_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3720464362L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Illustrious V17 (NPU)",
-            description = "Illustrious V17 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/illustrious_v17_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3723557978L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Intorealism Ultra V11 (NPU)",
-            description = "Intorealism Ultra V11 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/intorealism_ultra_v11_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3745911651L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Juggernaut DMD2 (NPU)",
-            description = "Juggernaut DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/juggernaut_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3748655389L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Juggernaut (NPU)",
-            description = "Juggernaut SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.49 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/juggernaut_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3747687306L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Lemonsugarmix V3 (NPU)",
-            description = "Lemonsugarmix V3 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/lemonsugarmix_v3_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3722930867L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Miaomiao Harem V2 (NPU)",
-            description = "Miaomiao Harem V2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.21 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/miaomiao_harem_v2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3445585440L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Miaomiao Realskin V1.4 (NPU)",
-            description = "Miaomiao Realskin V1.4 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.22 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/miaomiao_realskin_v1.4_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3461578277L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Noobai Vpred (NPU)",
-            description = "Noobai Vpred SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.21 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/noobai_vpred_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3443971931L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Nova Orange Rex V1 (NPU)",
-            description = "Nova Orange Rex V1 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/nova_orange_rex_v1_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3723477809L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Novaanime V18 (NPU)",
-            description = "Novaanime V18 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/novaanime_v18_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3724396542L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Novaanime V19 DMD2 (NPU)",
-            description = "Novaanime V19 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/novaanime_v19_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3733213121L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Novaanime V19 (NPU)",
-            description = "Novaanime V19 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/novaanime_v19_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3732162768L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Novafurry V18 (NPU)",
-            description = "Novafurry V18 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/novafurry_v18_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3724017895L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Perfect Deliberate V9 (NPU)",
-            description = "Perfect Deliberate V9 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/perfect_deliberate_v9_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3724959205L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Perfection Realistic V8 (NPU)",
-            description = "Perfection Realistic V8 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/perfection_realistic_v8_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3735902139L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Ponydiffusion V6XL (NPU)",
-            description = "Ponydiffusion V6XL SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/ponydiffusion_v6xl_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3725876252L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Pppanimix V20 (NPU)",
-            description = "Pppanimix V20 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/pppanimix_v20_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3731176662L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Prefect Illustrious V8 (NPU)",
-            description = "Prefect Illustrious V8 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/prefect_illustrious_v8_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3732606258L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Raehoshi V10 DMD2 (NPU)",
-            description = "Raehoshi V10 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/raehoshi_v10_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3739505928L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Raehoshi V10 (NPU)",
-            description = "Raehoshi V10 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/raehoshi_v10_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3737860487L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Realvis XL V5 DMD2 (NPU)",
-            description = "Realvis XL V5 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.26 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/realvis_xl_v5_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3504486107L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Realvis XL V5 (NPU)",
-            description = "Realvis XL V5 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.26 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/realvis_xl_v5_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3499694289L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Reed Xxx V14 (NPU)",
-            description = "Reed Xxx V14 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/reed_xxx_v14_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3727643206L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Rin Anime Blend V4 (NPU)",
-            description = "Rin Anime Blend V4 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.47 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/rin_anime_blend_v4_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3727548766L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Rin Animepopcute V4 DMD2 (NPU)",
-            description = "Rin Animepopcute V4 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/rin_animepopcute_v4_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3736410551L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Rin Animepopcute V4 (NPU)",
-            description = "Rin Animepopcute V4 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/rin_animepopcute_v4_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3735458342L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Rin Featherfall V4 (NPU)",
-            description = "Rin Featherfall V4 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/rin_featherfall_v4_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3736269305L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Rin Flanime V4 DMD2 (NPU)",
-            description = "Rin Flanime V4 DMD2 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/rin_flanime_v4_dmd2_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3735667929L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Rin Flanime V4 (NPU)",
-            description = "Rin Flanime V4 SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.48 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/rin_flanime_v4_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3734846226L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "SDXL Base (NPU)",
-            description = "SDXL Base SDXL model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 1024x1024 resolution. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.50 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sdxl-qnn/resolve/ead90f4635e21e7412b8200a5efd220b0193beeb/sdxl_base_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 3753226114L,
-            source = "Stable Diffusion XL (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-       LLMModel(
-           name = "Anima Base V1 Turbo (NPU)",
-           description = "Anima Base V1 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~4.00 GB download from HuggingFace.",
-           url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/anima_base_v1_turbo_qnn2.28_8gen3.zip",
-           category = "image_generation",
-           sizeBytes = 4290828128L,
-           source = "Stable Diffusion (QNN SDK via xororz)",
-           supportsVision = false,
-           supportsAudio = false,
-           supportsGpu = false,
-           requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-           contextWindowSize = 0,
-           modelFormat = "qnn_npu"
-       ),
-       LLMModel(
-           name = "Animayume V1 Turbo (NPU)",
-           description = "Animayume V1 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.99 GB download from HuggingFace.",
-           url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/animayume_v1_turbo_qnn2.28_8gen3.zip",
-           category = "image_generation",
-           sizeBytes = 4287096388L,
-           source = "Stable Diffusion (QNN SDK via xororz)",
-           supportsVision = false,
-           supportsAudio = false,
-           supportsGpu = false,
-           requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-           contextWindowSize = 0,
-           modelFormat = "qnn_npu"
-       ),
-        LLMModel(
-            name = "CyberRealistic V3 Turbo (NPU)",
-            description = "CyberRealistic V3 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~4.52 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/cyberrealistic_v3_turbo_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 4853683064L,
-            source = "Stable Diffusion (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Miaomiao V1.4 Turbo (NPU)",
-            description = "Miaomiao V1.4 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~4.00 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/miaomiao_v1.4_turbo_qnn2.28_8gen3.zip",
-            category = "image_generation",
-            sizeBytes = 4299044507L,
-            source = "Stable Diffusion (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-       LLMModel(
-           name = "Nova Anime V2.5 Turbo (NPU)",
-           description = "Nova Anime V2.5 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~4.00 GB download from HuggingFace.",
-           url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/novaanime_v2.5_turbo_qnn2.28_8gen3.zip",
-           category = "image_generation",
-           sizeBytes = 4290744025L,
-           source = "Stable Diffusion (QNN SDK via xororz)",
-           supportsVision = false,
-           supportsAudio = false,
-           supportsGpu = false,
-           requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-           contextWindowSize = 0,
-           modelFormat = "qnn_npu"
-       ),
-       LLMModel(
-           name = "Nova Anime V3 Turbo (NPU)",
-           description = "Nova Anime V3 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~4.00 GB download from HuggingFace.",
-           url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/novaanime_v3_turbo_qnn2.28_8gen3.zip",
-           category = "image_generation",
-           sizeBytes = 4292018537L,
-           source = "Stable Diffusion (QNN SDK via xororz)",
-           supportsVision = false,
-           supportsAudio = false,
-           supportsGpu = false,
-           requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-           contextWindowSize = 0,
-           modelFormat = "qnn_npu"
-       ),
-       LLMModel(
-           name = "Rin Flanime V1 Turbo (NPU)",
-           description = "Rin Flanime V1 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~4.52 GB download from HuggingFace.",
-           url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/rin_flanime_v1_turbo_qnn2.28_8gen3.zip",
-           category = "image_generation",
-           sizeBytes = 4854654219L,
-           source = "Stable Diffusion (QNN SDK via xororz)",
-           supportsVision = false,
-           supportsAudio = false,
-           supportsGpu = false,
-           requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-           contextWindowSize = 0,
-           modelFormat = "qnn_npu"
-       ),
-       LLMModel(
-           name = "Sam Anima Realistic V2.3 Turbo (NPU)",
-           description = "Sam Anima Realistic V2.3 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~4.00 GB download from HuggingFace.",
-           url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/sam_anima_realistic_v2.3_turbo_qnn2.28_8gen3.zip",
-           category = "image_generation",
-           sizeBytes = 4290163015L,
-           source = "Stable Diffusion (QNN SDK via xororz)",
-           supportsVision = false,
-           supportsAudio = false,
-           supportsGpu = false,
-           requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-           contextWindowSize = 0,
-           modelFormat = "qnn_npu"
-       ),
-       LLMModel(
-           name = "Wai Anima V1 Turbo (NPU)",
-           description = "Wai Anima V1 Turbo model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation. Requires Snapdragon 8 Gen 3 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~3.99 GB download from HuggingFace.",
-           url = "https://huggingface.co/xororz/anima-qnn/resolve/69016e97f681a6de9aa34e55222c2ba697b7ec8e/wai_anima_v1_turbo_qnn2.28_8gen3.zip",
-           category = "image_generation",
-           sizeBytes = 4281870655L,
-           source = "Stable Diffusion (QNN SDK via xororz)",
-           supportsVision = false,
-           supportsAudio = false,
-           supportsGpu = false,
-           requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
-           contextWindowSize = 0,
-           modelFormat = "qnn_npu"
-       )
+            modelFormat = "tflite"
+        )
     )
+
 
     val ttsModels = listOf(
         LLMModel(
@@ -1134,7 +471,7 @@ object ModelData {
             source = "hexgrad (ONNX Community)",
             supportsVision = false,
             supportsAudio = true,
-            supportsGpu = true,
+            supportsGpu = false,
             requirements = ModelRequirements(minRamGB = 1, recommendedRamGB = 2),
             contextWindowSize = 0,
             modelFormat = "onnx",
@@ -1153,7 +490,7 @@ object ModelData {
             source = "hexgrad (ONNX Community)",
             supportsVision = false,
             supportsAudio = true,
-            supportsGpu = true,
+            supportsGpu = false,
             requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 3),
             contextWindowSize = 0,
             modelFormat = "onnx",
@@ -1166,58 +503,20 @@ object ModelData {
     )
 
     val baseModels = listOf(
-        // Gemma-3 1B Models
+        // Gemma-3 1B: one LiteRT-LM build here plus the per-chip NPU builds (gemma3NpuModels); the MediaPipe .task variants
+        // were removed (the INT8 4k one failed to load on the Snapdragon 8 Gen 2 GPU).
         LLMModel(
-            name = "Gemma-3 1B (INT4, 2k)",
-            description = "Google Gemma-3 1B with INT4 quantization and a 2k context window. Optimized for mobile devices. Ready to download from HuggingFace (529MB)",
-            url = "https://huggingface.co/timmyboy26/Gemma3-1B-IT/resolve/cd5aed3aa79603a6e3fabd7fc1e5ce19de10be98/Gemma3-1B-IT_multi-prefill-seq_q4_ekv2048.task?download=true",
+            name = "Gemma-3 1B (INT4, 4k)",
+            description = "Google Gemma-3 1B with INT4 quantization and a 4k context window, in LiteRT-LM format. Small and fast on mobile devices. (557MB)",
+            url = "https://huggingface.co/timmyboy26/Gemma3-1B-IT/resolve/85b8c9aa7697c1380336ef1b5eec14c86c55fb13/Gemma3-1B-IT_multi-prefill-seq_q4_ekv4096.litertlm?download=true",
             category = "text",
-            sizeBytes = 554661246L, // 529MB (actual size from HuggingFace)
+            sizeBytes = 584417280L,
             source = "Google via LiteRT Community",
             supportsVision = false,
             supportsGpu = true,
             requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 3),
-            contextWindowSize = 2048,
-            modelFormat = "task"
-        ),
-        LLMModel(
-            name = "Gemma-3 1B (INT8, 1.2k)",
-            description = "Higher quality INT8 version of Gemma-3 1B with a 1.2k context window. Ready to download from HuggingFace (1005MB)",
-            url = "https://huggingface.co/timmyboy26/Gemma3-1B-IT/resolve/cd5aed3aa79603a6e3fabd7fc1e5ce19de10be98/Gemma3-1B-IT_multi-prefill-seq_q8_ekv1280.task?download=true",
-            category = "text",
-            sizeBytes = 1054012582L, // 1005MB (actual size from HuggingFace)
-            source = "Google via LiteRT Community",
-            supportsVision = false,
-            supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
-            contextWindowSize = 1280,
-            modelFormat = "task"
-        ),
-        LLMModel(
-            name = "Gemma-3 1B (INT8, 2k)",
-            description = "Higher quality INT8 version of Gemma-3 1B with a 2k context window. Ready to download from HuggingFace (1024MB)",
-            url = "https://huggingface.co/timmyboy26/Gemma3-1B-IT/resolve/cd5aed3aa79603a6e3fabd7fc1e5ce19de10be98/Gemma3-1B-IT_multi-prefill-seq_q8_ekv2048.task?download=true",
-            category = "text",
-            sizeBytes = 1073765694L, // 1024MB (actual size from HuggingFace)
-            source = "Google via LiteRT Community",
-            supportsVision = false,
-            supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
-            contextWindowSize = 2048,
-            modelFormat = "task"
-        ),
-        LLMModel(
-            name = "Gemma-3 1B (INT8, 4k)",
-            description = "Higher quality INT8 version of Gemma-3 1B with a large 4k context window. Ready to download from HuggingFace (1005MB)",
-            url = "https://huggingface.co/timmyboy26/Gemma3-1B-IT/resolve/cd5aed3aa79603a6e3fabd7fc1e5ce19de10be98/Gemma3-1B-IT_multi-prefill-seq_q8_ekv4096.task?download=true",
-            category = "text",
-            sizeBytes = 1054023846L, // 1005MB (actual size from HuggingFace)
-            source = "Google via LiteRT Community",
-            supportsVision = false,
-            supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 5),
             contextWindowSize = 4096,
-            modelFormat = "task"
+            modelFormat = "litertlm"
         ),
 
         // Llama-3.2 1B GGUF Models from bartowski
@@ -2452,7 +1751,7 @@ object ModelData {
             supportsVision = false,
             supportsThinking = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 131072,
             modelFormat = "gguf"
         ),
@@ -2466,7 +1765,7 @@ object ModelData {
             supportsVision = false,
             supportsThinking = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 15, recommendedRamGB = 18),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 18),
             contextWindowSize = 131072,
             modelFormat = "gguf"
         ),
@@ -2480,7 +1779,7 @@ object ModelData {
             supportsVision = false,
             supportsThinking = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 15, recommendedRamGB = 18),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 18),
             contextWindowSize = 131072,
             modelFormat = "gguf"
         ),
@@ -2494,7 +1793,7 @@ object ModelData {
             supportsVision = false,
             supportsThinking = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 15, recommendedRamGB = 18),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 18),
             contextWindowSize = 131072,
             modelFormat = "gguf"
         ),
@@ -3134,82 +2433,6 @@ object ModelData {
             modelFormat = "gguf"
         ),
 
-        // LFM-2.5 1.2B Instruct Models (ONNX) - Q4 and Q8 variants (sizeBytes = sum of all downloaded files from HF)
-        LLMModel(
-            name = "LFM-2.5 1.2B Instruct (ONNX Q4)",
-            description = "LiquidAI's 1.2B instruction model in ONNX format. Q4 quantization for balanced quality and size. 128k context. Requires downloading 2 files.",
-            url = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX/resolve/main/onnx/model_q4.onnx?download=true",
-            category = "text",
-            sizeBytes = 853542627L, // model_q4.onnx + model_q4.onnx_data + tokenizer.json + tokenizer_config.json (HF API)
-            source = "LiquidAI",
-            supportsVision = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 4),
-            contextWindowSize = 128000,
-            modelFormat = "onnx",
-            additionalFiles = listOf(
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX/resolve/main/onnx/model_q4.onnx_data?download=true",
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX/resolve/main/tokenizer.json?download=true",
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX/resolve/main/tokenizer_config.json?download=true"
-            )
-        ),
-        LLMModel(
-            name = "LFM-2.5 1.2B Instruct (ONNX Q8)",
-            description = "LiquidAI's 1.2B instruction model in ONNX format. Q8 quantization for higher quality. 128k context. Requires downloading 2 files.",
-            url = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX/resolve/main/onnx/model_q8.onnx?download=true",
-            category = "text",
-            sizeBytes = 1771510908L, // model_q8.onnx + model_q8.onnx_data + tokenizer.json + tokenizer_config.json (HF API)
-            source = "LiquidAI",
-            supportsVision = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 5),
-            contextWindowSize = 128000,
-            modelFormat = "onnx",
-            additionalFiles = listOf(
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX/resolve/main/onnx/model_q8.onnx_data?download=true",
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX/resolve/main/tokenizer.json?download=true",
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX/resolve/main/tokenizer_config.json?download=true"
-            )
-        ),
-
-        // LFM-2.5 1.2B Thinking Models (ONNX) - Q4 and Q8 variants (sizeBytes = sum of all downloaded files from HF)
-        LLMModel(
-            name = "LFM-2.5 1.2B Thinking (ONNX Q4)",
-            description = "LiquidAI's 1.2B reasoning model in ONNX format. Q4 quantization for balanced quality and size. 128k context. Requires downloading 2 files.",
-            url = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-ONNX/resolve/main/onnx/model_q4.onnx?download=true",
-            category = "text",
-            sizeBytes = 853542627L, // model_q4.onnx + model_q4.onnx_data + tokenizer.json + tokenizer_config.json (HF API)
-            source = "LiquidAI",
-            supportsVision = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 4),
-            contextWindowSize = 128000,
-            modelFormat = "onnx",
-            additionalFiles = listOf(
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-ONNX/resolve/main/onnx/model_q4.onnx_data?download=true",
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-ONNX/resolve/main/tokenizer.json?download=true",
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-ONNX/resolve/main/tokenizer_config.json?download=true"
-            )
-        ),
-        LLMModel(
-            name = "LFM-2.5 1.2B Thinking (ONNX Q8)",
-            description = "LiquidAI's 1.2B reasoning model in ONNX format. Q8 quantization for higher quality. 128k context. Requires downloading 2 files.",
-            url = "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-ONNX/resolve/main/onnx/model_q8.onnx?download=true",
-            category = "text",
-            sizeBytes = 1771510908L, // model_q8.onnx + model_q8.onnx_data + tokenizer.json + tokenizer_config.json (HF API)
-            source = "LiquidAI",
-            supportsVision = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 5),
-            contextWindowSize = 128000,
-            modelFormat = "onnx",
-            additionalFiles = listOf(
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-ONNX/resolve/main/onnx/model_q8.onnx_data?download=true",
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-ONNX/resolve/main/tokenizer.json?download=true",
-                "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Thinking-ONNX/resolve/main/tokenizer_config.json?download=true"
-            )
-        ),
-
         // LFM-2.5 VL 1.6B Models (Vision-Language GGUF)
         LLMModel(
             name = "LFM-2.5 VL 1.6B (BF16)",
@@ -3539,53 +2762,68 @@ object ModelData {
             modelFormat = "gguf"
         ),
 
-        // LFM-2.5 VL 1.6B Models (Vision-Language ONNX)
-        // LLMModel(
-        //     name = "LFM-2.5 VL 1.6B (ONNX Q4)",
-        //     description = "LiquidAI's 1.6B vision-language model in ONNX format. Q4 quantization. Supports vision + text. Requires multiple files.",
-        //     url = "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/decoder_q4.onnx?download=true",
-        //     category = "multimodal",
-        //     sizeBytes = 1760000000L, // decoder_q4 + embed_images_q4 + embed_tokens_fp16 + tokenizer (~1.76 GB)
-        //     source = "LiquidAI",
-        //     supportsVision = true,
-        //     supportsGpu = false,
-        //     requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 5),
-        //     contextWindowSize = 128000,
-        //     modelFormat = "onnx",
-        //     additionalFiles = listOf(
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/decoder_q4.onnx_data?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/embed_images_q4.onnx?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/embed_images_q4.onnx_data?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/embed_tokens_fp16.onnx?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/embed_tokens_fp16.onnx_data?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/config.json?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/tokenizer.json?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/tokenizer_config.json?download=true"
-        //     )
-        // ),
-        // LLMModel(
-        //     name = "LFM-2.5 VL 1.6B (ONNX Q8)",
-        //     description = "LiquidAI's 1.6B vision-language model in ONNX format. Q8 quantization for higher quality. Supports vision + text.",
-        //     url = "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/decoder_q8.onnx?download=true",
-        //     category = "multimodal",
-        //     sizeBytes = 2540000000L, // decoder_q8 + embed_images_q8 + embed_tokens_fp16 + tokenizer (~2.54 GB)
-        //     source = "LiquidAI",
-        //     supportsVision = true,
-        //     supportsGpu = false,
-        //     requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-        //     contextWindowSize = 128000,
-        //     modelFormat = "onnx",
-        //     additionalFiles = listOf(
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/decoder_q8.onnx_data?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/embed_images_q8.onnx?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/embed_images_q8.onnx_data?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/embed_tokens_fp16.onnx?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/onnx/embed_tokens_fp16.onnx_data?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/config.json?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/tokenizer.json?download=true",
-        //         "https://huggingface.co/LiquidAI/LFM2.5-VL-1.6B-ONNX/resolve/main/tokenizer_config.json?download=true"
-        //     )
-        // ),
+        // LFM3 speech models (LiquidAI GGUF): audio in, interleaved text and 24 kHz speech out through llama.cpp's
+        // mtmd audio generation (llmhub_voice.h). The projector holds the audio encoder and the LiquidCodec decoder
+        // (Omni's also the vision encoder); VibeVoice and Live Camera need it. Q4_0, as for LFM3 1.7B: Q4_K_M
+        // garbles on Adreno 8xx OpenCL.
+        LLMModel(
+            name = "LFM3 Audio 2B (Q4_0)",
+            description = "LiquidAI's LFM3 Audio 2B speech model. Hears your voice and answers out loud in VibeVoice, no separate speech recognizer or voice needed. Voice chat in English, speech recognition and synthesis in 18 languages. Requires its audio projector. 32k context. LFM Open License v1.0. (1.05GB)",
+            url = "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad/LFM3-Audio-2B-Q4_0.gguf?download=true",
+            category = "multimodal",
+            sizeBytes = 1049613856L,
+            source = "LiquidAI",
+            supportsVision = false,
+            supportsAudio = true,
+            // Text replies (AI Chat) can reason first: <think> or an empty <think></think> block, as the card says.
+            supportsThinking = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "LFM3 Audio 2B (Audio Projector, Q8_0)",
+            description = "Audio projector for LFM3 Audio 2B: the audio encoder and the speech decoder. Download this to talk with the model. LFM Open License v1.0. (304MB)",
+            url = "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad/mmproj-LFM3-Audio-2B-Q8_0.gguf?download=true",
+            category = "multimodal",
+            sizeBytes = 303811840L,
+            source = "LiquidAI",
+            supportsVision = false,
+            supportsAudio = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 1, recommendedRamGB = 2),
+            contextWindowSize = 0,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "LFM3 Omni 2B (Q4_0)",
+            description = "LiquidAI's LFM3 Omni 2B model. Sees images and video, hears audio, and answers in text or out loud. Powers Live Camera and VibeVoice. Requires its projector. 32k context. LFM Open License v1.0. (1.05GB)",
+            url = "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LFM3-Omni-2B-Q4_0.gguf?download=true",
+            category = "multimodal",
+            sizeBytes = 1049617920L,
+            source = "LiquidAI",
+            supportsVision = true,
+            supportsAudio = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
+            contextWindowSize = 32768,
+            modelFormat = "gguf"
+        ),
+        LLMModel(
+            name = "LFM3 Omni 2B (Vision Projector, Q8_0)",
+            description = "Projector for LFM3 Omni 2B: the vision and audio encoders and the speech decoder. Download this for image, audio and speech. LFM Open License v1.0. (507MB)",
+            url = "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/mmproj-LFM3-Omni-2B-Q8_0.gguf?download=true",
+            category = "multimodal",
+            sizeBytes = 506842528L,
+            source = "LiquidAI",
+            supportsVision = true,
+            supportsAudio = true,
+            supportsGpu = true,
+            requirements = ModelRequirements(minRamGB = 1, recommendedRamGB = 2),
+            contextWindowSize = 0,
+            modelFormat = "gguf"
+        ),
 
         // Ministral-3 3B Instruct Models (MistralAI GGUF)
         LLMModel(
@@ -3639,55 +2877,6 @@ object ModelData {
             requirements = ModelRequirements(minRamGB = 1, recommendedRamGB = 2),
             contextWindowSize = 0,
             modelFormat = "gguf"
-        ),
-
-        // Ministral-3 3B Instruct Models (ONNX) - Q4/Q4F16 (sizeBytes = sum of all downloaded files from HF)
-        LLMModel(
-            name = "Ministral-3 3B Instruct (ONNX Q4)",
-            description = "MistralAI's 3B instruction model in ONNX format. Q4 quantization - recommended for mobile. 32k context. Supports vision. Requires downloading multiple files.",
-            url = "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/decoder_model_merged_q4.onnx?download=true",
-            category = "multimodal",
-            sizeBytes = 3367933870L, // decoder_q4 + decoder_data x2 + embed_fp16 + vision_q4 + config + tokenizer (HF API)
-            source = "MistralAI",
-            supportsVision = true,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 32768,
-            modelFormat = "onnx",
-            additionalFiles = listOf(
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/decoder_model_merged_q4.onnx_data?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/decoder_model_merged_q4.onnx_data_1?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/embed_tokens_fp16.onnx?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/embed_tokens_fp16.onnx_data?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/vision_encoder_q4.onnx?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/vision_encoder_q4.onnx_data?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/config.json?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/tokenizer.json?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/tokenizer_config.json?download=true"
-            )
-        ),
-        LLMModel(
-            name = "Ministral-3 3B Instruct (ONNX Q4F16)",
-            description = "MistralAI's 3B instruction model in ONNX format. Q4F16 mixed precision - best quality/size balance. 32k context. Supports vision.",
-            url = "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/decoder_model_merged_q4f16.onnx?download=true",
-            category = "multimodal",
-            sizeBytes = 3007199181L, // decoder_q4f16 + decoder_data + embed_fp16 + vision_q4 + config + tokenizer (HF API)
-            source = "MistralAI",
-            supportsVision = true,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 32768,
-            modelFormat = "onnx",
-            additionalFiles = listOf(
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/decoder_model_merged_q4f16.onnx_data?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/embed_tokens_fp16.onnx?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/embed_tokens_fp16.onnx_data?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/vision_encoder_q4.onnx?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/onnx/vision_encoder_q4.onnx_data?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/config.json?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/tokenizer.json?download=true",
-                "https://huggingface.co/mistralai/Ministral-3-3B-Instruct-2512-ONNX/resolve/main/tokenizer_config.json?download=true"
-            )
         ),
 
         // GPT-OSS 20B Models (OpenAI GGUF - MoE, Harmony chat format)
@@ -3748,9 +2937,9 @@ object ModelData {
         LLMModel(
             name = "Gemma-3n E2B",
             description = "Google Gemma-3n E2B with multimodal capabilities (text, vision, and audio). Effective 2B parameters with selective parameter activation. Supports 4k context window and multimodal input including text, images, and audio. Ready to download from HuggingFace (3.1.15GB)",
-            url = "https://huggingface.co/timmyboy26/gemma-3n-E2B-it-litert-lm/resolve/b98eff7c9634fed03195efc4746da23a3f7852a0/gemma-3n-E2B-it-int4.litertlm?download=true",
+            url = "https://huggingface.co/timmyboy26/gemma-3n-E2B-it-litert-lm/resolve/7441b3534341d94e6b9b0ce780d2378ece638f63/gemma-3n-E2B-it-int4.litertlm?download=true",
             category = "multimodal",
-            sizeBytes = 3388604416L, // 3.1.15GB (actual downloaded size)
+            sizeBytes = 3655827456L, // google/gemma-3n-E2B-it-litert-lm c03b6f6, mirrored unmodified
             source = "Google (LiteRT LM)",
             supportsVision = true,
             supportsAudio = true,
@@ -3762,9 +2951,9 @@ object ModelData {
         LLMModel(
             name = "Gemma-3n E4B",
             description = "Google Gemma-3n E4B with multimodal capabilities (text, vision, and audio). Effective 4B parameters with selective parameter activation. Supports 4k context window and multimodal input including text, images, and audio. Ready to download from HuggingFace (4.33GB)",
-            url = "https://huggingface.co/timmyboy26/gemma-3n-E4B-it-litert-lm/resolve/88409d54c2b46028ad66f35deef678709c1e61d9/gemma-3n-E4B-it-int4.litertlm?download=true",
+            url = "https://huggingface.co/timmyboy26/gemma-3n-E4B-it-litert-lm/resolve/d60fe3870f0eba6a4f8056529505e1a9d5ca59eb/gemma-3n-E4B-it-int4.litertlm?download=true",
             category = "multimodal",
-            sizeBytes = 4652318720L, // 4.33GB (actual downloaded size)
+            sizeBytes = 4919541760L, // google/gemma-3n-E4B-it-litert-lm 297ed75, mirrored unmodified
             source = "Google (LiteRT LM)",
             supportsVision = true,
             supportsAudio = true,
@@ -3813,7 +3002,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = GEMMA4_12B_LITERTLM_MIN_RAM_GB, recommendedRamGB = GEMMA4_12B_LITERTLM_MIN_RAM_GB),
             contextWindowSize = 32768,
             modelFormat = "litertlm"
         ),
@@ -3829,7 +3018,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 6, recommendedRamGB = 8),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 8),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3843,7 +3032,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 6, recommendedRamGB = 8),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 8),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3857,7 +3046,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 6, recommendedRamGB = 8),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 8),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3871,7 +3060,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 10),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 10),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3885,7 +3074,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 10),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 10),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3899,7 +3088,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 12),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3913,7 +3102,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 12),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3927,7 +3116,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 12),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3941,7 +3130,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 12),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3955,7 +3144,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 12),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3969,7 +3158,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 12),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3983,7 +3172,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 12),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -3997,7 +3186,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 12),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4011,7 +3200,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4025,7 +3214,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4039,7 +3228,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4053,7 +3242,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4067,7 +3256,7 @@ object ModelData {
             supportsVision = true,
             supportsAudio = false,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4415,7 +3604,7 @@ object ModelData {
             supportsAudio = false,
             supportsThinking = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4430,7 +3619,7 @@ object ModelData {
             supportsAudio = false,
             supportsThinking = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4445,7 +3634,7 @@ object ModelData {
             supportsAudio = false,
             supportsThinking = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4460,7 +3649,7 @@ object ModelData {
             supportsAudio = false,
             supportsThinking = true,
             supportsGpu = true,
-            requirements = ModelRequirements(minRamGB = 12, recommendedRamGB = 16),
+            requirements = ModelRequirements(minRamGB = 16, recommendedRamGB = 16),
             contextWindowSize = 32768,
             modelFormat = "gguf"
         ),
@@ -4723,388 +3912,10 @@ object ModelData {
             modelFormat = "tflite"
         ),
 
-        // Image Generation Models - Absolute Reality (Stable Diffusion 1.5)
-        LLMModel(
-            name = "Absolute Reality (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "Absolute Reality SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.06 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/AbsoluteReality_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1138900992L    // 1.06 GB
-                "8gen2" -> 1128267776L    // 1.05 GB
-                else -> 1041235968L       // 993 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false, // Uses NPU, not GPU
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu" // QNN SDK format for NPU acceleration
-        ),
-        LLMModel(
-            name = "Absolute Reality (CPU)",
-            description = "Absolute Reality SD1.5 model for CPU inference using MNN framework. Works on all Android devices without NPU requirements. Supports txt2img generation with flexible resolutions (128x128 to 512x512). Slower than NPU but compatible with all devices. ~1.2 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-mnn/resolve/main/AbsoluteReality.zip",
-            category = "image_generation",
-            sizeBytes = 1288490188L, // ~1.2 GB
-            source = "Stable Diffusion 1.5 (MNN via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false, // CPU only
-            requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 4),
-            contextWindowSize = 0,
-            modelFormat = "mnn_cpu" // MNN framework for CPU inference
-        ),
 
-        // Additional SD-QNN Image Generation Models (xororz) - Device chip filtering
-        LLMModel(
-            name = "Realisian V6 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "Realisian V6 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/RealisianV6_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1044639038L    // 996 MB
-                "8gen2" -> 1043759055L    // 995 MB
-                else -> 1166389677L       // 1.11 GB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false, // Uses NPU, not GPU
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Realistic Vision Hyper (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "Realistic Vision Hyper SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/RealisticVisionHyper_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1072234959L    // 1.02 GB
-                "8gen2" -> 1068141522L    // 1.02 GB
-                else -> 1005957458L       // 959 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "SweetMix V22 Flat (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "SweetMix V22 Flat SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/SweetMixV22Flat_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1032689513L    // 985 MB
-                "8gen2" -> 1032146162L    // 984 MB
-                else -> 1157637084L       // 1.10 GB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Anything V5 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "Anything V5 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/AnythingV5_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1061290117L    // 1.01 GB
-                "8gen2" -> 1057820237L    // 1.01 GB
-                else -> 995100213L        // 949 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Anything V5 (CPU)",
-            description = "Anything V5 SD1.5 model for CPU inference using MNN framework. Highly popular anime-style model. Works on all Android devices without NPU requirements. Supports txt2img generation with flexible resolutions. 1.1 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-mnn/resolve/main/AnythingV5.zip",
-            category = "image_generation",
-            sizeBytes = 1191044427L, // 1.1 GB
-            source = "Stable Diffusion 1.5 (MNN via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 4),
-            contextWindowSize = 0,
-            modelFormat = "mnn_cpu"
-        ),
 
-        LLMModel(
-            name = "ChilloutMix (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "ChilloutMix SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/ChilloutMix_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1073617353L    // 1.02 GB
-                "8gen2" -> 1069856038L    // 1.02 GB
-                else -> 1007485231L       // 961 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "ChilloutMix (CPU)",
-            description = "ChilloutMix SD1.5 model for CPU inference using MNN framework. Works on all Android devices without NPU requirements. Supports txt2img generation with flexible resolutions. 1.2 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-mnn/resolve/main/ChilloutMix.zip",
-            category = "image_generation",
-            sizeBytes = 1203917293L, // 1.2 GB
-            source = "Stable Diffusion 1.5 (MNN via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 4),
-            contextWindowSize = 0,
-            modelFormat = "mnn_cpu"
-        ),
 
-        LLMModel(
-            name = "CrossKemono 2.5 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "CrossKemono 2.5 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/CrossKemono2.5_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1072385058L    // 1.02 GB
-                "8gen2" -> 1068054709L    // 1.02 GB
-                else -> 1006705044L       // 960 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "CuteYukiMix (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "CuteYukiMix SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/CuteYukiMix_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1059582346L    // 1.01 GB
-                "8gen2" -> 1057299173L    // 1.01 GB
-                else -> 993526703L        // 947 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "CuteYukiMix (CPU)",
-            description = "CuteYukiMix SD1.5 model for CPU inference using MNN framework. Works on all Android devices without NPU requirements. Supports txt2img generation with flexible resolutions. 1.1 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-mnn/resolve/main/CuteYukiMix.zip",
-            category = "image_generation",
-            sizeBytes = 1188112898L, // 1.1 GB
-            source = "Stable Diffusion 1.5 (MNN via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 4),
-            contextWindowSize = 0,
-            modelFormat = "mnn_cpu"
-        ),
 
-        LLMModel(
-            name = "DarkSushi V4 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "DarkSushi V4 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/DarkSushiV4_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1033284420L    // 986 MB
-                "8gen2" -> 1033065066L    // 985 MB
-                else -> 1157705057L       // 1.10 GB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "DreamShaper V8 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "DreamShaper V8 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/DreamShaperV8_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1032481706L    // 985 MB
-                "8gen2" -> 1032290626L    // 985 MB
-                else -> 1154529244L       // 1.10 GB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "HyperSpire V5 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "HyperSpire V5 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/HyperSpireV5_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1071984420L    // 1.02 GB
-                "8gen2" -> 1067653544L    // 1.02 GB
-                else -> 1005874378L       // 959 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Majicmix Realistic V7 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "Majicmix Realistic V7 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/MajicmixRealisticV7_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1059073569L    // 1.01 GB
-                "8gen2" -> 1055975131L    // 1.01 GB
-                else -> 993001718L        // 947 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "MeinaMix V12 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "MeinaMix V12 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/MeinaMixV12_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1032314916L    // 985 MB
-                "8gen2" -> 1031765133L    // 984 MB
-                else -> 1156786441L       // 1.10 GB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Mistoon Anime V3 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "Mistoon Anime V3 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/MistoonAnimeV3_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1057071590L    // 1.01 GB
-                "8gen2" -> 1052577511L    // 1.00 GB
-                else -> 990892974L        // 945 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "Nai Anime V2 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "Nai Anime V2 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/NaiAnimeV2_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1055448913L    // 1.01 GB
-                "8gen2" -> 1052105518L    // 1.00 GB
-                else -> 989892898L        // 944 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "NeverEndingDream V122 (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "NeverEndingDream V122 SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/NeverEndingDreamV122_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1032366907L    // 985 MB
-                "8gen2" -> 1031689930L    // 984 MB
-                else -> 1156937629L       // 1.10 GB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "QteaMix (NPU - ${DeviceInfo.getSdQnnPackageSuffix()})",
-            description = "QteaMix SD1.5 model optimized for Qualcomm NPU acceleration using QNN SDK. Supports txt2img generation at 512x512 resolution. Requires Snapdragon 8 Gen 1 or newer with Hexagon NPU. Device detected: ${DeviceInfo.getDeviceSoc()}. ~1.0 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-qnn/resolve/main/QteaMix_qnn2.28_${DeviceInfo.getSdQnnPackageSuffix()}.zip",
-            category = "image_generation",
-            sizeBytes = when(DeviceInfo.getSdQnnPackageSuffix()) {
-                "8gen1" -> 1061160208L    // 1.01 GB
-                "8gen2" -> 1056615116L    // 1.01 GB
-                else -> 995347176L        // 949 MB (min)
-            },
-            source = "Stable Diffusion 1.5 (QNN SDK via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
-            contextWindowSize = 0,
-            modelFormat = "qnn_npu"
-        ),
-        LLMModel(
-            name = "QteaMix (CPU)",
-            description = "QteaMix SD1.5 model for CPU inference using MNN framework. Works on all Android devices without NPU requirements. Supports txt2img generation with flexible resolutions. 1.1 GB download from HuggingFace.",
-            url = "https://huggingface.co/xororz/sd-mnn/resolve/main/QteaMix.zip",
-            category = "image_generation",
-            sizeBytes = 1191096924L, // 1.1 GB
-            source = "Stable Diffusion 1.5 (MNN via xororz)",
-            supportsVision = false,
-            supportsAudio = false,
-            supportsGpu = false,
-            requirements = ModelRequirements(minRamGB = 2, recommendedRamGB = 4),
-            contextWindowSize = 0,
-            modelFormat = "mnn_cpu"
-        ),
 
 
         // Granite 4.1 3B Models (unsloth)
@@ -5630,6 +4441,34 @@ object ModelData {
             modelFormat = "litertlm"
         ),
         LLMModel(
+            name = AsrModels.COHERE_NANO_NAME,
+            description = "Cohere Transcribe 2 Nano with int8 weights in Google's LiteRT-LM format. English speech recognition with punctuation and capital letters, 30-second window. Runs on CPU. ~451 MB download.",
+            url = AsrModels.COHERE_NANO_URL,
+            category = "asr",
+            sizeBytes = AsrModels.COHERE_NANO_SIZE,
+            source = "Cohere Labs · Apache-2.0 (LiteRT Community)",
+            supportsVision = false,
+            supportsAudio = true,
+            supportsGpu = false,
+            requirements = ModelRequirements(minRamGB = 3, recommendedRamGB = 4),
+            contextWindowSize = 0,
+            modelFormat = "litertlm"
+        ),
+        LLMModel(
+            name = AsrModels.COHERE_NAME,
+            description = "Cohere Transcribe 2 with int8 weights in Google's LiteRT-LM format. Accurate English speech recognition with punctuation and capital letters, 30-second window. Runs on CPU. ~2.2 GB download.",
+            url = AsrModels.COHERE_URL,
+            category = "asr",
+            sizeBytes = AsrModels.COHERE_SIZE,
+            source = "Cohere Labs · Apache-2.0 (LiteRT Community)",
+            supportsVision = false,
+            supportsAudio = true,
+            supportsGpu = false,
+            requirements = ModelRequirements(minRamGB = 6, recommendedRamGB = 8),
+            contextWindowSize = 0,
+            modelFormat = "litertlm"
+        ),
+        LLMModel(
             name = AsrModels.PARAKEET_NAME,
             description = "NVIDIA Parakeet TDT 0.6B v3 in Google's LiteRT-LM format, as used by AI Edge Gallery. Accurate speech recognition for 25 European languages with automatic language detection. ~615 MB download.",
             url = AsrModels.PARAKEET_URL,
@@ -5910,11 +4749,11 @@ object ModelData {
                 "$LTXV_GGUF_REPO/ltxv_0.9.5_vae_fp16.safetensors"
             )
         )
-    ) + ltxvNpuModels()
+    ) + ltxvNpuModels() + ltxvLiteRtModels() + sanaLiteRtModels()
 
     // QNN context binaries for the Hexagon NPU, built by android/tools/ltxv_qnn (QAIRT 2.50).
     private const val LTXV_QNN_REPO =
-        "https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN/resolve/41d27dca075e2b2e0d916b064a8f2293e0d7de97"
+        "https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN/resolve/d18f8e87a7483f6f6fadb203629922c9742b8283"
 
     private const val LTXV_T5_SIZE = 2896123072L
     private const val LTXV_VAE_GGUF_SIZE = 2493868876L
@@ -5932,7 +4771,51 @@ object ModelData {
         val arch: String,
         val socs: Set<String>,
         val shape: String,
-        val files: List<Pair<String, Long>>
+        val files: List<Pair<String, Long>>,
+        // Longer clips: their own repo commit and folder, and a catalog name suffix (" 5s").
+        val repo: String = LTXV_QNN_REPO,
+        val folder: String = arch,
+        val label: String = "",
+        // Above 8, phones with less RAM don't list the build at all.
+        val minRamGB: Int = 8
+    )
+
+    // LTX-Video 5 s (512x320, 121 frames): the transformer compiled for 2560 tokens; the 512x320x25 decoder runs over
+    // windows of the clip (LTXVideoQnnVAE.decode_windows). Builds are added as they pass on a device.
+    private const val LTXV_QNN_LONG_REPO =
+        "https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN/resolve/8efe4449f18c0d7b17d47ca8fbefe301d32a9f92"
+    private val ltxvNpuLongBuilds: List<LtxvNpuBuild> get() = listOf(
+        LtxvNpuBuild("Snapdragon 8 Gen 3", "v75", setOf("SM8650", "SM8650P", "QCS8625"), "512x320x121", listOf(
+            "ltxv_chunk0.bin" to 670057312L, "ltxv_chunk1.bin" to 655708064L, "ltxv_chunk2.bin" to 655708064L,
+            "ltxv_chunk3.bin" to 664002888L, "ltxv_vae_512x320x25.bin" to 635684920L,
+            "ltxv_vae_enc_512x320.bin" to 467333120L
+        ), repo = LTXV_QNN_LONG_REPO, folder = "v75/512x320x121", label = " 5s"),
+        LtxvNpuBuild("Snapdragon 8 Elite", "v79", setOf("SM8750", "SM8750P"), "512x320x121", listOf(
+            "ltxv_chunk0.bin" to 678502400L, "ltxv_chunk1.bin" to 660139936L, "ltxv_chunk2.bin" to 660139936L,
+            "ltxv_chunk3.bin" to 668909896L, "ltxv_vae_512x320x25.bin" to 1167245312L,
+            "ltxv_vae_enc_512x320.bin" to 467365888L
+        ), repo = LTXV_QNN_LONG_REPO, folder = "v79/512x320x121", label = " 5s"),
+        // 12 GB only: on 8 GB phones (Galaxy S23 Ultra 256 GB) the app hangs mapping the 617 MB NPU spill-fill buffer.
+        LtxvNpuBuild("Snapdragon 8 Gen 2", "v73", setOf("SM8550", "SM8550P", "QCS8550", "QCM8550"), "512x320x121", listOf(
+            "ltxv_chunk0.bin" to 670376800L, "ltxv_chunk1.bin" to 658608032L, "ltxv_chunk2.bin" to 658644896L,
+            "ltxv_chunk3.bin" to 666136904L, "ltxv_vae_512x320x25.bin" to 635607096L,
+            "ltxv_vae_enc_512x320.bin" to 467337216L
+        ), repo = LTXV_QNN_LONG_REPO, folder = "v73/512x320x121", label = " 5s", minRamGB = 12),
+        LtxvNpuBuild("Snapdragon 8 Gen 1 and 8+ Gen 1", "v69", setOf("SM8450", "SM8475", "SM8475P"), "512x320x121", listOf(
+            "ltxv_chunk0.bin" to 562586464L, "ltxv_chunk1.bin" to 526462880L, "ltxv_chunk2.bin" to 523775904L,
+            "ltxv_chunk3.bin" to 528478536L, "ltxv_vae_512x320x25.bin" to 634923064L,
+            "ltxv_vae_enc_512x320.bin" to 467210240L
+        ), repo = LTXV_QNN_LONG_REPO, folder = "v69/512x320x121", label = " 5s"),
+        LtxvNpuBuild("Snapdragon 8 Elite Gen 5", "v81", setOf("SM8850", "SM8850P"), "512x320x121", listOf(
+            "ltxv_chunk0.bin" to 671199232L, "ltxv_chunk1.bin" to 620453888L, "ltxv_chunk2.bin" to 620453888L,
+            "ltxv_chunk3.bin" to 621711360L, "ltxv_vae_512x320x25.bin" to 1165504512L,
+            "ltxv_vae_enc_512x320.bin" to 468058112L
+        ), repo = LTXV_QNN_LONG_REPO, folder = "v81/512x320x121", label = " 5s"),
+        LtxvNpuBuild("Snapdragon 8 Elite Gen 6, 8 Elite Extreme Gen 6", "v85", setOf("SM8950", "SM8975"), "512x320x121", listOf(
+            "ltxv_chunk0.bin" to 693465088L, "ltxv_chunk1.bin" to 624644096L, "ltxv_chunk2.bin" to 624644096L,
+            "ltxv_chunk3.bin" to 625541120L, "ltxv_vae_512x320x25.bin" to 1168105472L,
+            "ltxv_vae_enc_512x320.bin" to 467476480L
+        ), repo = LTXV_QNN_LONG_REPO, folder = "v85/512x320x121", label = " 5s")
     )
 
     // Sizes of the files in tools/ltxv_qnn's hf_upload/ layout (transformer: INT8 weights, VAE: W8A16).
@@ -5942,7 +4825,8 @@ object ModelData {
         // SM7450 (7 Gen 1) is v69 too but has 2 MB VTCM; these graphs are compiled for 8 MB.
         LtxvNpuBuild("Snapdragon 8 Gen 1 and 8+ Gen 1", "v69", setOf("SM8450", "SM8475", "SM8475P"), "512x320x25", listOf(
             "ltxv_chunk0.bin" to 525525856L, "ltxv_chunk1.bin" to 482893728L, "ltxv_chunk2.bin" to 482860960L,
-            "ltxv_chunk3.bin" to 483357000L, "ltxv_vae_512x320x25.bin" to 634923064L
+            "ltxv_chunk3.bin" to 483357000L, "ltxv_vae_512x320x25.bin" to 634923064L,
+            "ltxv_vae_enc_512x320.bin" to 234525560L
         )),
         // Integer-only graphs (INT8 weights, INT16 activations) for v73 HTPs without FP16, compiled for
         // 4 MB VTCM (the 8s Gen 4 has 8 MB, the others 4 MB).
@@ -5954,25 +4838,24 @@ object ModelData {
         )),
         LtxvNpuBuild("Snapdragon 8 Gen 2", "v73", setOf("SM8550", "SM8550P", "QCS8550", "QCM8550"), "512x320x25", listOf(
             "ltxv_chunk0.bin" to 532620128L, "ltxv_chunk1.bin" to 489185184L, "ltxv_chunk2.bin" to 489185184L,
-            "ltxv_chunk3.bin" to 490160456L, "ltxv_vae_512x320x25.bin" to 635607096L
+            "ltxv_chunk3.bin" to 490160456L, "ltxv_vae_512x320x25.bin" to 635607096L,
+            "ltxv_vae_enc_512x320.bin" to 234779512L
         )),
         LtxvNpuBuild("Snapdragon 8 Gen 3", "v75", setOf("SM8650", "SM8650P", "QCS8625"), "768x512x25", listOf(
             "ltxv_chunk0.bin" to 607126368L, "ltxv_chunk1.bin" to 542375840L, "ltxv_chunk2.bin" to 542400416L,
-            "ltxv_chunk3.bin" to 544665928L, "ltxv_vae_768x512x25.bin" to 697722936L
+            "ltxv_chunk3.bin" to 544665928L, "ltxv_vae_768x512x25.bin" to 697722936L, "ltxv_vae_enc_768x512.bin" to 237863800L
         )),
         LtxvNpuBuild("Snapdragon 8 Elite", "v79", setOf("SM8750", "SM8750P"), "768x512x25", listOf(
             "ltxv_chunk0.bin" to 608211808L, "ltxv_chunk1.bin" to 542859168L, "ltxv_chunk2.bin" to 542863264L,
-            "ltxv_chunk3.bin" to 545222984L, "ltxv_vae_768x512x25.bin" to 683989048L
+            "ltxv_chunk3.bin" to 545222984L, "ltxv_vae_768x512x25.bin" to 683989048L, "ltxv_vae_enc_768x512.bin" to 236819320L
         )),
-        LtxvNpuBuild("Snapdragon 8 Elite Gen 5", "v81", setOf("SM8850", "SM8850P"), "768x512x25", listOf(
-            "ltxv_chunk0.bin" to 589058912L, "ltxv_chunk1.bin" to 545005472L, "ltxv_chunk2.bin" to 545009568L,
-            "ltxv_chunk3.bin" to 547479880L, "ltxv_vae_768x512x25.bin" to 712386616L
-        )),
-        // Compiled with QAIRT 2.52 (soc_model 103) from the same quantized graphs as v81.
+        // The 8 Elite Gen 5 (v81) 1 s build is not offered: its 768x512 decoder fails on the NPU and falls back to the
+        // CPU (its files stay in the repo's v81/ folder). The 8 Elite Gen 5 gets the 5 s build.
+        // Compiled with QAIRT 2.52 (soc_model 103) from the same quantized graphs as the v81 build.
         // SM8950 (8 Elite Gen 6) shares Hexagon v85 with SM8975 (8 Elite Extreme Gen 6), so it runs the same binaries.
         LtxvNpuBuild("Snapdragon 8 Elite Gen 6, 8 Elite Extreme Gen 6", "v85", setOf("SM8950", "SM8975"), "768x512x25", listOf(
             "ltxv_chunk0.bin" to 619474944L, "ltxv_chunk1.bin" to 554983424L, "ltxv_chunk2.bin" to 554983424L,
-            "ltxv_chunk3.bin" to 557658112L, "ltxv_vae_768x512x25.bin" to 709554176L
+            "ltxv_chunk3.bin" to 557658112L, "ltxv_vae_768x512x25.bin" to 709554176L, "ltxv_vae_enc_768x512.bin" to 236802048L
         ))
     )
 
@@ -5991,25 +4874,30 @@ object ModelData {
 
     private fun ltxvNpuModels(): List<LLMModel> {
         val soc = socForMatching()
-        return ltxvNpuBuilds.filter { soc in it.socs }.map { build ->
+        val ram = DeviceInfo.totalRamBytes
+        // Android reports less than the marketed size: a 12 GB Tab S9+ shows 10.9 GiB, an 8 GB S22 Ultra 7.1 GiB.
+        // 0 means unknown (unit tests), which keeps every build.
+        return (ltxvNpuBuilds + ltxvNpuLongBuilds).filter { build ->
+            soc in build.socs && (build.minRamGB <= 8 || ram == 0L || ram >= (build.minRamGB - 2L) shl 30)
+        }.map { build ->
             val npuBytes = build.files.sumOf { it.second }
             val (w, h, f) = build.shape.split("x")
             LLMModel(
-                name = "LTX-Video 2B 0.9.8 Distilled (NPU ${build.arch})",
+                name = "LTX-Video 2B 0.9.8 Distilled${build.label} (NPU ${build.arch})",
                 description = "Lightricks LTX-Video 2B distilled compiled for the Hexagon ${build.arch} NPU (${build.chips}). " +
                     "${w}x$h, $f frames per clip. Bundles the NPU transformer and VAE decoder " +
                     "(${"%.1f".format(npuBytes / 1e9)} GB), the T5-XXL Q4_0 text encoder (2.9 GB) and the VAE used for " +
                     "image-to-video (2.5 GB). Pinned to commit fc8e5ed. LTXV Open Weights License.",
-                url = "$LTXV_QNN_REPO/${build.arch}/${build.files.first().first}",
+                url = "${build.repo}/${build.folder}/${build.files.first().first}",
                 category = "video_generation",
                 sizeBytes = npuBytes + LTXV_QNN_STUB_SIZE + LTXV_T5_SIZE + LTXV_VAE_GGUF_SIZE,
                 source = "Lightricks (QNN build by LLM Hub)",
                 supportsVision = false,
                 supportsGpu = false,
-                requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+                requirements = ModelRequirements(minRamGB = build.minRamGB, recommendedRamGB = maxOf(12, build.minRamGB)),
                 contextWindowSize = 0,
                 modelFormat = "ltxv_qnn",
-                additionalFiles = build.files.drop(1).map { "$LTXV_QNN_REPO/${build.arch}/${it.first}" } + listOf(
+                additionalFiles = build.files.drop(1).map { "${build.repo}/${build.folder}/${it.first}" } + listOf(
                     "$LTXV_QNN_REPO/ltxv_qnn_stub.safetensors",
                     "$LTXV_GGUF_REPO/t5xxl_fp16-q4_0.gguf",
                     "$LTXV_GGUF_REPO/ltxv_0.9.5_vae_fp16.safetensors"
@@ -6018,30 +4906,229 @@ object ModelData {
         }
     }
 
-    // Stable Diffusion 1.5 LiteRT builds, AOT-compiled per Google Tensor TPU with the Tensor SDK beta.
+    // LiteRT builds of the same transformer, AOT-compiled per MediaTek / Google Tensor NPU by android/tools/ltxv_litert.
+    private const val LTXV_LITERT_REPO =
+        "https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-LiteRT-NPU/resolve/c38ea32b9c38da3017fa5df5ab7c60403ed0e4c3/512x320x25"
+
+    // The NPU image encoder (start/end/keyframe images), one 512x320 frame per call, next to each chip's decoder.
+    private const val LTXV_LITERT_ENC_REPO =
+        "https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-LiteRT-NPU/resolve/58628c92edac448db5f528d3294d55eb243ea886/512x320x25"
+    // A getter: the LiteRT builds below read it while the object is still initializing (a stored map is still null then).
+    private val LTXV_LITERT_ENC_SIZES: Map<String, Long> get() = mapOf(
+        "MT6989" to 465734780L, "MT6991" to 465691252L, "MT6993" to 465838004L, "TENSOR_G6" to 466681856L,
+        "TENSOR_G5" to 468927168L
+    )
+
+    /**
+     * One per-SoC LiteRT build: the Build.SOC_MODEL values it runs on, the sizes of ltxv_chunk0..3.tflite and of the
+     * NPU decoder ltxv_vae.tflite, or of [cpuVaeSize] ltxv_vae_tile_cpu.tflite, an uncompiled tile decoder run on the
+     * CPU through LiteRT (both null: stable-diffusion.cpp decodes on the CPU).
+     */
+    private data class LtxvLiteRtBuild(
+        val chips: String, val folder: String, val socs: Set<String>, val chunkSizes: List<Long>, val vaeSize: Long? = null,
+        val cpuVaeSize: Long? = null,
+        // Longer clips: the chunks' shape folder and a catalog name suffix; the decoder stays the 25-frame one.
+        val chunkRepo: String = LTXV_LITERT_REPO, val label: String = "", val clip: String = "25 frames",
+        // Lowest Android API level whose system NPU library opens the build's graphs.
+        val minSdk: Int = 0
+    )
+
+    // A getter: videoGenerationModels (declared above) reads it while the object is still initializing.
+    // Tensor G4 is left out: its chunk 1 build loses too much precision. Tensor G5 needs the system NPU library of
+    // Android 17 (on Android 16 the Pixel 10 cannot open the graphs); it runs on a Pixel 10 with Android 17.
+    private val ltxvLiteRtBuilds: List<LtxvLiteRtBuild> get() = listOf(
+        LtxvLiteRtBuild("MediaTek Dimensity 9300", "MT6989", setOf("MT6989"), listOf(1137239648L, 1051674644L, 1051674644L, 1052254844L), 1106971736L),
+        LtxvLiteRtBuild("MediaTek Dimensity 9400", "MT6991", setOf("MT6991"), listOf(1136986508L, 1051415800L, 1051415800L, 1052002544L), 1107167148L),
+        LtxvLiteRtBuild("MediaTek Dimensity 9500", "MT6993", setOf("MT6993"), listOf(1027234692L, 941660344L, 941660344L, 942277116L), 1107222620L),
+        LtxvLiteRtBuild("Google Tensor G6", "TENSOR_G6", setOf("TENSOR G6"), listOf(1039110624L, 952412736L, 952412736L, 953004208L), cpuVaeSize = 1106805408L),
+        LtxvLiteRtBuild("Google Tensor G5", "TENSOR_G5", setOf("TENSOR G5"), listOf(1029889888L, 944264384L, 944264384L, 944833072L), cpuVaeSize = 1106805408L,
+            minSdk = 37)
+    ) + ltxvLiteRtLongBuilds
+
+    // LTX-Video 5 s (512x320, 121 frames): the transformer compiled for 2560 tokens; the 25-frame decoders run over
+    // windows of the clip (LiteRtLtxChunkExecutor.decodeWindows).
+    private const val LTXV_LITERT_LONG_REPO =
+        "https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-LiteRT-NPU/resolve/585fadff283a0d3a07ba7766783246ca4ef04e4c/512x320x121"
+    private val ltxvLiteRtLongBuilds: List<LtxvLiteRtBuild> get() = listOf(
+        LtxvLiteRtBuild("MediaTek Dimensity 9300", "MT6989", setOf("MT6989"), listOf(1467576272L, 1382011268L, 1382011268L, 1382560480L), 1106971736L,
+            chunkRepo = LTXV_LITERT_LONG_REPO, label = " 5s", clip = "121 frames (5 s)"),
+        LtxvLiteRtBuild("MediaTek Dimensity 9400", "MT6991", setOf("MT6991"), listOf(1467325100L, 1381754392L, 1381754392L, 1382307232L), 1107167148L,
+            chunkRepo = LTXV_LITERT_LONG_REPO, label = " 5s", clip = "121 frames (5 s)"),
+        LtxvLiteRtBuild("MediaTek Dimensity 9500", "MT6993", setOf("MT6993"), listOf(1027300020L, 941725672L, 941725672L, 942282492L), 1107222620L,
+            chunkRepo = LTXV_LITERT_LONG_REPO, label = " 5s", clip = "121 frames (5 s)"),
+        LtxvLiteRtBuild("Google Tensor G6", "TENSOR_G6", setOf("TENSOR G6"), listOf(1076191344L, 989291664L, 989291664L, 990089520L), cpuVaeSize = 1106805408L,
+            chunkRepo = LTXV_LITERT_LONG_REPO, label = " 5s", clip = "121 frames (5 s)")
+    )
+
+    private fun ltxvLiteRtModels(): List<LLMModel> {
+        val soc = socForMatching()
+        return ltxvLiteRtBuilds.filter { build ->
+            Build.VERSION.SDK_INT >= build.minSdk && build.socs.any { soc == it || soc.startsWith(it) }
+        }.map { build ->
+            val npuBytes = build.chunkSizes.sum()
+            LLMModel(
+                name = "LTX-Video 2B 0.9.8 Distilled${build.label} (NPU ${build.chips})",
+                description = "Lightricks LTX-Video 2B distilled with the transformer compiled for the ${build.chips} NPU. " +
+                    "512x320, ${build.clip} per clip. Bundles the NPU transformer (${"%.1f".format(npuBytes / 1e9)} GB), " +
+                    "the T5-XXL Q4_0 text encoder (2.9 GB) and the VAE (2.5 GB). LTXV Open Weights License.",
+                url = "${build.chunkRepo}/${build.folder}/ltxv_chunk0.tflite",
+                category = "video_generation",
+                sizeBytes = npuBytes + (build.vaeSize ?: build.cpuVaeSize ?: 0L) + (LTXV_LITERT_ENC_SIZES[build.folder] ?: 0L) +
+                    LTXV_QNN_STUB_SIZE + LTXV_T5_SIZE + LTXV_VAE_GGUF_SIZE,
+                source = "Lightricks (LiteRT build by LLM Hub)",
+                supportsVision = false,
+                supportsGpu = false,
+                requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+                contextWindowSize = 0,
+                modelFormat = "ltxv_litert",
+                additionalFiles = (1 until build.chunkSizes.size).map { "${build.chunkRepo}/${build.folder}/ltxv_chunk$it.tflite" } +
+                    listOfNotNull(
+                        build.vaeSize?.let { "$LTXV_LITERT_REPO/${build.folder}/ltxv_vae.tflite" },
+                        build.cpuVaeSize?.let { "$LTXV_LITERT_REPO/${build.folder}/ltxv_vae_tile_cpu.tflite" },
+                        LTXV_LITERT_ENC_SIZES[build.folder]?.let { "$LTXV_LITERT_ENC_REPO/${build.folder}/ltxv_vae_enc.tflite" }
+                    ) + listOf(
+                    "$LTXV_QNN_REPO/ltxv_qnn_stub.safetensors",
+                    "$LTXV_GGUF_REPO/t5xxl_fp16-q4_0.gguf",
+                    "$LTXV_GGUF_REPO/ltxv_0.9.5_vae_fp16.safetensors"
+                )
+            )
+        }
+    }
+
+    // SANA-Video 2B, the transformer AOT-compiled per MediaTek / Google Tensor NPU by android/tools/sana_litert, with
+    // SANA's own Gemma-2 2B text encoder as a Q8_0 GGUF for llama.cpp.
+    private const val SANA_LITERT_REPO = "https://huggingface.co/timmyboy26/SANA-Video-LiteRT-NPU/resolve/2f1c1277c13365350fbe17b29a3fa404618dbe92"
+    private const val SANA_LITERT_SHAPE = "$SANA_LITERT_REPO/2b/832x480x17"
+    private const val SANA_G5_REV = "1d4f2586af236f9148d33bb296b45222ee374c87"
+    private const val SANA_LITERT_LONG_SHAPE =
+        "https://huggingface.co/timmyboy26/SANA-Video-LiteRT-NPU/resolve/649bc8e7108f2d6a64941eadc179937b68b5c85a/2b/832x480x81"
+    private const val SANA_TEXT_ENCODER_SIZE = 2784495072L
+    private const val SANA_TILE_VAE_SIZE = 1057800912L
+
+    /**
+     * One per-SoC SANA build: chunk sizes and the decoder (the SoC's NPU build, or null for the tiled CPU decoder).
+     * [windowedVae]: the NPU decoder is the 17-frame one, run over overlapping windows of a longer clip.
+     */
+    private data class SanaLiteRtBuild(
+        val chips: String, val folder: String, val socs: Set<String>, val chunkSizes: List<Long>, val vaeSize: Long?,
+        val windowedVae: Boolean = false,
+        // Repo commit holding this build's chunks when it is newer than the shape's pin (other files stay on the pin).
+        val chunkRev: String? = null,
+        // Lowest Android API level whose system NPU library opens the build's graphs.
+        val minSdk: Int = 0
+    )
+
+    /** One clip shape: its folder, how it reads in the catalog, its per-SoC builds and its pipeline files' total size. */
+    private data class SanaLiteRtShape(val folder: String, val label: String, val clip: String, val builds: List<SanaLiteRtBuild>, val pipelineSize: Long)
+
+    // A getter: videoGenerationModels (declared above) reads it while the object is still initializing.
+    // Snapdragon is left out: its NPU runs these graphs with too little precision (the video comes out as noise).
+    // The 5-second shape has only the builds tested end to end so far; the tiled CPU decoder there is the 17-frame
+    // one, run over overlapping windows (SanaLiteRtVideoRuntime.decodeWindows).
+    private val sanaLiteRtShapes: List<SanaLiteRtShape> get() = listOf(
+        SanaLiteRtShape(SANA_LITERT_SHAPE, "", "17 frames (1 s)", listOf(
+            SanaLiteRtBuild("MediaTek Dimensity 9300", "MT6989", setOf("MT6989"), listOf(1100264788L, 1007805512L, 1007805512L, 1008403592L), 1057734252L),
+            SanaLiteRtBuild("MediaTek Dimensity 9400", "MT6991", setOf("MT6991"), listOf(1100172276L, 1007703808L, 1007703808L, 1008304756L), 1057862092L),
+            SanaLiteRtBuild("MediaTek Dimensity 9500", "MT6993", setOf("MT6993"), listOf(1102740612L, 1010272496L, 1010272496L, 1010877808L), 1057986808L),
+            SanaLiteRtBuild("Google Tensor G6", "TENSOR_G6", setOf("TENSOR G6"), listOf(1141277056L, 1036183968L, 1036183968L, 1036842304L), null),
+            // Tensor G5 needs Android 17's system NPU library (Android 16 cannot open the graphs), as for LTX-Video.
+            SanaLiteRtBuild("Google Tensor G5", "TENSOR_G5", setOf("TENSOR G5"), listOf(1113559104L, 1016339488L, 1016339488L, 1017069760L), null,
+                chunkRev = SANA_G5_REV, minSdk = 37)
+        ), 3114L + 2764800L + 1200L + 1024L + 262080L + 262080L),
+        SanaLiteRtShape(SANA_LITERT_LONG_SHAPE, " 5s", "81 frames (5 s)", listOf(
+            // The Dimensity 9300 APU fails the one-shot 81-frame decode, so it decodes 17-frame windows on the NPU.
+            SanaLiteRtBuild("MediaTek Dimensity 9300", "MT6989", setOf("MT6989"), listOf(1100269220L, 1007809944L, 1007809944L, 1008408024L), 1057734252L, windowedVae = true),
+            SanaLiteRtBuild("MediaTek Dimensity 9400", "MT6991", setOf("MT6991"), listOf(1100180796L, 1007712328L, 1007712328L, 1008313276L), 1057862232L),
+            SanaLiteRtBuild("MediaTek Dimensity 9500", "MT6993", setOf("MT6993"), listOf(1102750972L, 1010282856L, 1010282856L, 1010888168L), 1057986956L),
+            SanaLiteRtBuild("Google Tensor G6", "TENSOR_G6", setOf("TENSOR G6"), listOf(1168622848L, 1063588192L, 1063588192L, 1064568384L), null),
+            SanaLiteRtBuild("Google Tensor G5", "TENSOR_G5", setOf("TENSOR G5"), listOf(1143508288L, 1046307104L, 1046307104L, 1047287232L), null,
+                chunkRev = SANA_G5_REV, minSdk = 37)
+        ), 3069L + 2764800L + 1200L + 1024L + 960960L + 960960L)
+    )
+
+    private fun sanaLiteRtModels(): List<LLMModel> {
+        val soc = socForMatching()
+        return sanaLiteRtShapes.flatMap { shape ->
+            shape.builds.filter { build ->
+                Build.VERSION.SDK_INT >= build.minSdk && build.socs.any { soc == it || soc.startsWith(it) }
+            }.map { build -> sanaLiteRtModel(shape, build) }
+        }
+    }
+
+    private fun sanaLiteRtModel(shape: SanaLiteRtShape, build: SanaLiteRtBuild): LLMModel {
+        val base = shape.folder
+        val chunks = build.chunkRev?.let { "https://huggingface.co/timmyboy26/SANA-Video-LiteRT-NPU/resolve/$it/2b/${base.substringAfterLast('/')}" } ?: base
+        val npuBytes = build.chunkSizes.sum()
+        val vae = when {
+            build.vaeSize == null -> "$SANA_LITERT_SHAPE/source/vae_tile.tflite"
+            build.windowedVae -> "$base/${build.folder}/vae_window.tflite"
+            else -> "$base/${build.folder}/vae.tflite"
+        }
+        return LLMModel(
+            name = "SANA-Video 2B${shape.label} (NPU ${build.chips})",
+            description = "NVIDIA SANA-Video 2B text-to-video with the transformer compiled for the ${build.chips} NPU. " +
+                "832x480, ${shape.clip} per clip. Bundles the NPU transformer (${"%.1f".format(npuBytes / 1e9)} GB), " +
+                "the VAE decoder (1.1 GB) and SANA's Gemma-2 2B text encoder (2.8 GB).",
+            url = "$chunks/${build.folder}/chunk0.tflite",
+            category = "video_generation",
+            sizeBytes = npuBytes + (build.vaeSize ?: SANA_TILE_VAE_SIZE) + SANA_TEXT_ENCODER_SIZE + shape.pipelineSize,
+            source = "NVIDIA (LiteRT build by LLM Hub)",
+            supportsVision = false,
+            supportsGpu = false,
+            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            contextWindowSize = 0,
+            modelFormat = "sana_litert",
+            additionalFiles = (1 until build.chunkSizes.size).map { "$chunks/${build.folder}/chunk$it.tflite" } + listOf(
+                vae,
+                "$base/pipeline/pipeline.json",
+                "$base/pipeline/neg_caption.raw",
+                "$base/pipeline/neg_mask.raw",
+                "$base/pipeline/vae_norm.raw",
+                "$base/inputs/shared/cos.raw",
+                "$base/inputs/shared/sin.raw",
+                "$SANA_LITERT_REPO/text_encoder/sana-gemma2-2b-q8_0.gguf"
+            )
+        )
+    }
+
+    // Stable Diffusion 1.5 LiteRT builds, AOT-compiled per chip (Google Tensor TPU with the Tensor SDK beta, MediaTek NPU).
     private const val SD15_LITERT_REPO =
-        "https://huggingface.co/timmyboy26/stable-diffusion-v1-5-LiteRT-NPU/resolve/f71417cd334e9cee78571412782b91a0be1b78e1"
+        "https://huggingface.co/timmyboy26/stable-diffusion-v1-5-LiteRT-NPU/resolve/d0c6f9809413f01da4621362e20707160f98eba2"
     private const val SD15_LITERT_TOKENIZER_SIZE = 1059962L + 524619L
 
     /** One per-SoC build: the Build.SOC_MODEL values it runs on and its (path, size) files. */
-    private data class SdLiteRtNpuBuild(val chip: String, val folder: String, val socs: Set<String>, val files: List<Pair<String, Long>>)
+    private data class SdLiteRtNpuBuild(
+        val chip: String, val folder: String, val socs: Set<String>, val files: List<Pair<String, Long>>,
+        // Lowest Android API level whose system NPU library opens the build's graphs.
+        val minSdk: Int = 0
+    )
 
     // A getter: `models` (declared below) reads it while the object is still initializing.
     private val sdLiteRtNpuBuilds: List<SdLiteRtNpuBuild> get() = listOf(
+        // Android 17 and later: on Android 16 a Pixel 10's Google Tensor dispatch library returns no hooks and the model
+        // never loads (after a 2.07 GB download), as for the Tensor G5 video builds.
         SdLiteRtNpuBuild("Google Tensor G5", "tensor_g5", setOf("TENSOR G5"), listOf(
             "tensor_g5/diffusion.tflite" to 1811265200L, "tensor_g5/decoder.tflite" to 123913648L, "tensor_g5/clip.tflite" to 129846528L
-        )),
+        ), minSdk = 37),
         SdLiteRtNpuBuild("Google Tensor G6", "tensor_g6", setOf("TENSOR G6"), listOf(
             "tensor_g6/diffusion.tflite" to 1861651888L, "tensor_g6/decoder.tflite" to 131456176L, "tensor_g6/clip.tflite" to 133277696L
+        )),
+        SdLiteRtNpuBuild("MediaTek Dimensity 9400", "mt6991", setOf("MT6991"), listOf(
+            "mt6991/diffusion.tflite" to 1728578572L, "mt6991/decoder.tflite" to 107177232L, "mt6991/clip.tflite" to 209757436L
+        )),
+        // MediaTek builds use fp16-safe GroupNorm/LayerNorm (MDLA computes in fp16; the plain UNet and decoder gave +inf, a
+        // blank image) and a text encoder with a rank-4 attention mask and hybrid token lookup (see the repo README).
+        SdLiteRtNpuBuild("MediaTek Dimensity 9500", "mt6993", setOf("MT6993"), listOf(
+            "mt6993/diffusion.tflite" to 1726459672L, "mt6993/decoder.tflite" to 101269348L, "mt6993/clip.tflite" to 125947832L
         ))
     )
 
     private fun sdLiteRtNpuModels(): List<LLMModel> {
         val soc = socForMatching()
-        return sdLiteRtNpuBuilds.filter { soc in it.socs }.map { build ->
+        return sdLiteRtNpuBuilds.filter { soc in it.socs && Build.VERSION.SDK_INT >= it.minSdk }.map { build ->
             LLMModel(
                 name = "Stable Diffusion 1.5 (NPU ${build.chip.removePrefix("Google ")})",
-                description = "Stable Diffusion 1.5 compiled for the ${build.chip} TPU with LiteRT. 512x512 text-to-image. " +
+                description = "Stable Diffusion 1.5 compiled for the ${build.chip} ${if (build.chip.startsWith("Google")) "TPU" else "NPU"} with LiteRT. 512x512 text-to-image. " +
                     "FP16 UNet and image decoder, INT8 text encoder. CreativeML OpenRAIL-M license.",
                 url = "$SD15_LITERT_REPO/${build.files.first().first}",
                 category = "image_generation",
@@ -6061,27 +5148,66 @@ object ModelData {
     }
 
     /** Parakeet Ultra's NPU build for this device's chip. */
-    private fun parakeetUltraNpuModels(): List<LLMModel> {
-        val tag = DeviceInfo.getEmbeddingGemma2NpuTag() ?: return emptyList()
-        val build = ParakeetUltraModel.npuBuilds.firstOrNull { it.tag == tag } ?: return emptyList()
-        return listOf(
-            LLMModel(
-                name = build.name,
-                description = "Parakeet Ultra by Moondream compiled for the ${build.chip} NPU: NVIDIA's Parakeet TDT 0.6B v3 " +
-                    "post-trained for higher accuracy, 25 European languages with automatic language detection, fastest on " +
-                    "this chip. ~2.5 GB download.",
-                url = ParakeetUltraModel.urls(build.name).first(),
-                category = "asr",
-                sizeBytes = ParakeetUltraModel.totalBytes(build.name),
-                source = "Moondream / NVIDIA · CC-BY-4.0 (LiteRT Community)",
-                supportsVision = false,
-                supportsAudio = true,
-                supportsGpu = false,
-                requirements = ModelRequirements(minRamGB = 6, recommendedRamGB = 8),
-                contextWindowSize = 0,
-                modelFormat = "onnx",
-                additionalFiles = ParakeetUltraModel.urls(build.name).drop(1)
-            )
+    private fun parakeetUltraNpuModels(): List<LLMModel> = listOfNotNull(
+        parakeetFamilyNpuModel(ParakeetUltraModel, "Moondream / NVIDIA · CC-BY-4.0 (LiteRT Community)") { chip, _ ->
+            "Parakeet Ultra by Moondream compiled for the $chip NPU: NVIDIA's Parakeet TDT 0.6B v3 " +
+                "post-trained for higher accuracy, 25 European languages with automatic language detection, fastest on " +
+                "this chip. ~2.5 GB download."
+        }
+    )
+
+    /** A Parakeet-family LiteRT model's NPU build for this device's chip, or null when this chip has none. */
+    private fun parakeetFamilyNpuModel(family: ParakeetLiteRtFamily, source: String, description: (chip: String, bytes: Long) -> String): LLMModel? {
+        val tag = DeviceInfo.getNpuTagWithGen6() ?: return null
+        val build = family.npuBuilds.firstOrNull { it.tag == tag } ?: return null
+        return LLMModel(
+            name = build.name,
+            description = description(build.chip, family.totalBytes(build.name)),
+            url = family.urls(build.name).first(),
+            category = "asr",
+            sizeBytes = family.totalBytes(build.name),
+            source = source,
+            supportsVision = false,
+            supportsAudio = true,
+            supportsGpu = false,
+            requirements = ModelRequirements(minRamGB = 6, recommendedRamGB = 8),
+            contextWindowSize = 0,
+            modelFormat = "onnx",
+            additionalFiles = family.urls(build.name).drop(1)
+        )
+    }
+
+    private fun gigabytes(bytes: Long) = String.format(java.util.Locale.US, "%.1f", bytes / 1e9)
+
+    /**
+     * Conway Research's Underdog Bark 3.0 models (English, post-trained NVIDIA Parakeet TDT 0.6B v3) as our LiteRT
+     * builds: the CPU (int8) and GPU (float16) downloads of each, and this chip's NPU build.
+     */
+    private fun barkModels(): List<LLMModel> = BarkModels.all.flatMap { bark ->
+        val source = "Conway Research / NVIDIA · CC BY-NC 4.0 (LiteRT by LLM Hub)"
+        fun entry(name: String, description: String, gpu: Boolean) = LLMModel(
+            name = name,
+            description = description,
+            url = bark.urls(name).first(),
+            category = "asr",
+            sizeBytes = bark.totalBytes(name),
+            source = source,
+            supportsVision = false,
+            supportsAudio = true,
+            supportsGpu = gpu,
+            requirements = if (gpu) ModelRequirements(minRamGB = 8, recommendedRamGB = 12) else ModelRequirements(minRamGB = 4, recommendedRamGB = 6),
+            contextWindowSize = 0,
+            // "onnx" selects the multi-file downloader; the files are LiteRT graphs.
+            modelFormat = "onnx",
+            additionalFiles = bark.urls(name).drop(1)
+        )
+        listOfNotNull(
+            entry(bark.NAME, "${bark.summary} English only, on the CPU. ~${gigabytes(bark.totalBytes(bark.NAME))} GB download.", gpu = false),
+            entry(bark.GPU_NAME, "${bark.summary} English only, with a float16 encoder for the GPU: faster on phones with a strong GPU. " +
+                "~${gigabytes(bark.totalBytes(bark.GPU_NAME))} GB download.", gpu = true),
+            parakeetFamilyNpuModel(bark, source) { chip, bytes ->
+                "${bark.summary} English only, compiled for the $chip NPU: fastest on this chip. ~${gigabytes(bytes)} GB download."
+            },
         )
     }
 
@@ -6171,13 +5297,11 @@ object ModelData {
         model?.modelFormat == "litertlm" && model.url.contains("gemma-4-E2B-it_Google_Tensor_")
 
     /**
-     * Default of the per-model MTP switch: on for Gemma .litertlm models (LiteRT-LM uses it only when the file carries an
-     * MTP drafter), off for everything else and for the Gemma 4 E2B NPU builds, where MTP measured slower (Pixel 11,
-     * Tensor G6: 16.7 tok/s with MTP, 22.0 without).
+     * Default of the per-model MTP switch: off for every model. The user turns it on in the model sheet; it applies only
+     * to .litertlm files that carry an MTP drafter.
      */
-    fun defaultMtpEnabled(model: LLMModel?): Boolean =
-        model?.modelFormat == "litertlm" && model.supportsMtp && model.name.contains("Gemma", ignoreCase = true) &&
-            !isLiteRtLmNpuChatModel(model)
+    @Suppress("UNUSED_PARAMETER")
+    fun defaultMtpEnabled(model: LLMModel?): Boolean = false
 
     /** A chat model compiled for one chip's NPU (Gemma 4 E2B or Gemma-3 1B): it runs only there. */
     fun isLiteRtLmNpuChatModel(model: LLMModel?): Boolean =
@@ -6212,6 +5336,19 @@ object ModelData {
         "https://huggingface.co/litert-community/embeddinggemma-2-text-vision-440m-litert-lm/resolve/e301f74d5551b0c2641bd5cb4652a76239d5c5f8"
     private const val EMBEDDING_GEMMA_2_270_REPO =
         "https://huggingface.co/litert-community/embeddinggemma-2-text-270m-litert-lm/resolve/9be6e8b90982095dc05c2bd162e4b954ee4dbac7"
+    /**
+     * Our builds for the 8 Elite Gen 6 chips, all three sizes: Google's 8 Elite Gen 5 bundles with the text and
+     * vision encoders (the same graphs in every size) recompiled from Google's 740M NPU_Uncompiled file with
+     * LiteRT 2.4.1 and QAIRT 2.52.
+     */
+    private const val EMBEDDING_GEMMA_2_GEN6_REPO =
+        "https://huggingface.co/timmyboy26/embeddinggemma-2-litert-lm-npu/resolve/33f4cf9238c2a4206f5cb0e542258e8cb5095579"
+    private const val SIZE_8950_740 = 614252544L
+    private const val SIZE_8950_440 = 517341184L
+    private const val SIZE_8950_270 = 234569728L
+    private const val SIZE_8975_740 = 612892672L
+    private const val SIZE_8975_440 = 515981312L
+    private const val SIZE_8975_270 = 224182272L
 
     private data class EmbeddingGemma2NpuVariant(
         val tag: String,
@@ -6219,6 +5356,8 @@ object ModelData {
         val size740: Long,
         val size440: Long,
         val size270: Long,
+        /** Built by us (hosted in [EMBEDDING_GEMMA_2_GEN6_REPO]) rather than Google. */
+        val ours: Boolean = false,
     )
 
     private val embeddingGemma2NpuVariants = listOf(
@@ -6231,6 +5370,8 @@ object ModelData {
         EmbeddingGemma2NpuVariant("Qualcomm_SM8650", "Snapdragon 8 Gen 3", 562659328L, 465747968L, 207798272L),
         EmbeddingGemma2NpuVariant("Qualcomm_SM8750", "Snapdragon 8 Elite", 543522816L, 446611456L, 187596800L),
         EmbeddingGemma2NpuVariant("Qualcomm_SM8850", "Snapdragon 8 Elite Gen 5", 559448064L, 462536704L, 202293248L),
+        EmbeddingGemma2NpuVariant("Qualcomm_SM8950", "Snapdragon 8 Elite Gen 6", SIZE_8950_740, SIZE_8950_440, SIZE_8950_270, ours = true),
+        EmbeddingGemma2NpuVariant("Qualcomm_SM8975", "Snapdragon 8 Elite Extreme Gen 6", SIZE_8975_740, SIZE_8975_440, SIZE_8975_270, ours = true),
     )
 
     private fun embeddingGemma2Model(
@@ -6242,13 +5383,14 @@ object ModelData {
         supportsAudio: Boolean,
         supportsGpu: Boolean,
         minRamGB: Int,
+        source: String = "Google via LiteRT Community",
     ) = LLMModel(
         name = name,
         description = description,
         url = url,
         category = "embedding",
         sizeBytes = sizeBytes,
-        source = "Google via LiteRT Community",
+        source = source,
         supportsVision = supportsVision,
         supportsAudio = supportsAudio,
         supportsGpu = supportsGpu,
@@ -6294,44 +5436,49 @@ object ModelData {
                 minRamGB = 2,
             )
         )
-        val deviceTag = DeviceInfo.getEmbeddingGemma2NpuTag()
+        val deviceTag = DeviceInfo.getNpuTagWithGen6()
         val variant = embeddingGemma2NpuVariants.firstOrNull { it.tag == deviceTag } ?: return@buildList
         val tag = variant.tag
         val chipName = variant.chipName
+        fun repo(google: String) = if (variant.ours) EMBEDDING_GEMMA_2_GEN6_REPO else google
+        val npuSource = if (variant.ours) "Google · NPU build by LLM Hub" else "Google via LiteRT Community"
         add(
             embeddingGemma2Model(
                 name = "EmbeddingGemma 2 740M (NPU - $chipName)",
                 description = "EmbeddingGemma 2 multimodal embedding model compiled for the $chipName NPU. Same text, image and audio memory support as the standard build with lower latency and power use. Only works on $chipName devices. (${variant.size740 / (1024 * 1024)} MB)",
-                url = "$EMBEDDING_GEMMA_2_REPO/embeddinggemma-2-740m_$tag.litertlm?download=true",
+                url = "${repo(EMBEDDING_GEMMA_2_REPO)}/embeddinggemma-2-740m_$tag.litertlm?download=true",
                 sizeBytes = variant.size740,
                 supportsVision = true,
                 supportsAudio = true,
                 supportsGpu = false,
                 minRamGB = 3,
+                source = npuSource,
             )
         )
         add(
             embeddingGemma2Model(
                 name = "EmbeddingGemma 2 440M (NPU - $chipName)",
                 description = "EmbeddingGemma 2 text and vision model compiled for the $chipName NPU. No audio encoder. Only works on $chipName devices. (${variant.size440 / (1024 * 1024)} MB)",
-                url = "$EMBEDDING_GEMMA_2_440_REPO/embeddinggemma-2-text-vision-440m_$tag.litertlm?download=true",
+                url = "${repo(EMBEDDING_GEMMA_2_440_REPO)}/embeddinggemma-2-text-vision-440m_$tag.litertlm?download=true",
                 sizeBytes = variant.size440,
                 supportsVision = true,
                 supportsAudio = false,
                 supportsGpu = false,
                 minRamGB = 2,
+                source = npuSource,
             )
         )
         add(
             embeddingGemma2Model(
                 name = "EmbeddingGemma 2 270M (NPU - $chipName)",
                 description = "EmbeddingGemma 2 text-only model compiled for the $chipName NPU. It does not embed images or audio. Only works on $chipName devices. (${variant.size270 / (1024 * 1024)} MB)",
-                url = "$EMBEDDING_GEMMA_2_270_REPO/embeddinggemma-2-text-270m_$tag.litertlm?download=true",
+                url = "${repo(EMBEDDING_GEMMA_2_270_REPO)}/embeddinggemma-2-text-270m_$tag.litertlm?download=true",
                 sizeBytes = variant.size270,
                 supportsVision = false,
                 supportsAudio = false,
                 supportsGpu = false,
                 minRamGB = 2,
+                source = npuSource,
             )
         )
     }
@@ -6344,87 +5491,44 @@ object ModelData {
                 model.url.contains("embeddinggemma-2-text-270m_")
             )
 
-    val models: List<LLMModel> = (baseModels + embeddingGemma2Models + upscalerModels + inpaintingModels + ttsModels + musicGenerationModels + videoGenerationModels + sdLiteRtNpuModels() + parakeetNpuModels() + parakeetUltraNpuModels() + gemma4NpuModels() + gemma3NpuModels() + (if (DeviceInfo.getChipsetSuffix() in setOf("8gen3", "8gen4", "8gen5", "8gen6")) sdxlModels else emptyList()))
-        // QNN image models and upscalers need a Hexagon NPU: MediaTek, Exynos and Tensor phones would download a
-        // Snapdragon package that cannot run.
-        .filter { DeviceInfo.isSnapdragon() || it.modelFormat !in setOf("qnn_npu", "upscaler_bin") }
-
+    /**
+     * Gemini Nano: the system's own model (Android AICore, ML Kit Prompt API), listed only on devices that have it.
+     */
+    private fun geminiNanoModels(): List<LLMModel> = listOf(
+        LLMModel(
+            name = GeminiNano.NAME,
+            description = "Google Gemini Nano, built into the system. The model is installed and kept up to date by the system, so it uses no app storage.",
+            url = GeminiNano.URL,
+            category = "multimodal",
+            sizeBytes = 0L,
+            source = "Google ML Kit",
+            supportsVision = true,
+            supportsAudio = false,
+            supportsGpu = false,
+            supportsMtp = false,
+            requirements = ModelRequirements(minRamGB = 8, recommendedRamGB = 12),
+            contextWindowSize = 4096,
+            modelFormat = GeminiNano.FORMAT
+        )
+    )
 
     /**
-     * Helper to detect model type based on its registry details (URL) or path keywords.
+     * Model families offered only from 16 GB phones up (owner, 2026-12-09): Gemma-4 12B (LiteRT-LM and GGUF; the
+     * LiteRT-LM file was killed for memory on an 8 GB Galaxy A56 on both backends), Gemma-4 31B, Granite 4.2 30B and
+     * Muse Glimmer 30B, with their vision projectors. Judged by [DeviceInfo.nominalRamGB], so a 16 GB phone that
+     * reports 14.5 GiB still counts; while the RAM is unknown (0) they stay listed.
      */
-    private fun matchesTypeKeyword(modelPathOrName: String?, keyword: String): Boolean {
-        if (modelPathOrName == null) return false
-        val pathLower = modelPathOrName.lowercase()
-        
-        // 1. Check if the path or name explicitly contains the keyword (case-insensitive)
-        if (pathLower.contains(keyword)) return true
-        
-        // 2. Try to match the folder name with predefined models in ModelData
-        val file = java.io.File(modelPathOrName)
-        val folderName = file.name.lowercase().replace("_", " ").trim()
-        
-        // Find matching predefined model (ignoring case, spaces, and NPU/CPU suffixes). An exact match wins over a
-        // partial one: "Dreamshaper (NPU)" (SDXL) must not resolve to "DreamShaper V8 (NPU - 8gen2)" (SD 1.5).
-        fun normalize(name: String) = name.lowercase().replace("(npu)", "").replace("(cpu)", "").replace(" ", "").trim()
-        val normalizedFolder = normalize(folderName)
-        val matchedModel = models.find { normalize(it.name) == normalizedFolder }
-            ?: models.find { model ->
-                val normalizedPredefined = normalize(model.name)
-                normalizedFolder.contains(normalizedPredefined) || normalizedPredefined.contains(normalizedFolder)
-            }
-        
-        if (matchedModel != null) {
-            return matchedModel.url.lowercase().contains(keyword)
-        }
-        
-        return false
-    }
+    private const val GEMMA4_12B_LITERTLM_MIN_RAM_GB = 16
+    private val SIXTEEN_GB_FAMILIES = listOf("Gemma-4 12B", "Gemma-4 31B", "Granite 4.2 30B", "Muse Glimmer 30B")
 
-    fun isSdxlModel(modelPathOrName: String?): Boolean {
-        return matchesTypeKeyword(modelPathOrName, "sdxl-qnn")
-    }
+    private fun offeredOnThisPhone(model: LLMModel): Boolean =
+        SIXTEEN_GB_FAMILIES.none { model.name.startsWith(it) } ||
+            DeviceInfo.nominalRamGB().let { it == 0 || it >= GEMMA4_12B_LITERTLM_MIN_RAM_GB }
 
-    fun isAnimaModel(modelPathOrName: String?): Boolean {
-        return matchesTypeKeyword(modelPathOrName, "anima-qnn")
-    }
+    val models: List<LLMModel> = (baseModels + geminiNanoModels() + embeddingGemma2Models + upscalerModels + inpaintingModels + bgRemovalModels + ttsModels + musicGenerationModels + videoGenerationModels + sdLiteRtNpuModels() + parakeetNpuModels() + parakeetUltraNpuModels() + barkModels() + gemma4NpuModels() + gemma3NpuModels()).filter(::offeredOnThisPhone)
+        // QNN upscalers need a Snapdragon Hexagon NPU of V68 or newer: MediaTek, Exynos and Tensor
+        // phones, and older Snapdragons (855, 865, 765, ...), would download a package that cannot run.
+        .filter { DeviceInfo.hasQnnImageNpu() || it.modelFormat != "upscaler_bin" }
 
-    /**
-     * Current Status and Next Steps
-     */
-    fun getStatusMessage(): String {
-        return """
-        🎯 ON-DEVICE AI MODELS FOR ANDROID
 
-        📱 READY FOR DIRECT DOWNLOAD:
-
-        ✅ MULTIMODAL MODELS (Text + Vision + Audio):
-
-        🔹 GEMMA-3N SERIES (Google):
-        • Gemma-3n E2B (Vision+Audio+Text, 4k context) - 3.41GB
-        • Gemma-3n E4B (Vision+Audio+Text, 4k context) - 4.58GB
-
-        🔹 MINSTRAL-3 SERIES (MistralAI - Multimodal GGUF):
-        • Ministral-3 3B Instruct (Vision enabled, 32k context)
-        • Ministral-3 3B Reasoning (Thinking + Vision, 32k context)
-        * Note: Vision support modules are now downloaded automatically with these models.
-
-        ✅ TEXT MODELS:
-
-        🔹 LFM-2.5 SERIES (LiquidAI - GGUF):
-        • LFM-2.5 1.2B Instruct (128k context)
-        • LFM-2.5 1.2B Thinking (128k context, Optimized for reasoning)
-
-        🔹 GEMMA-3 SERIES (Google):
-        • Gemma-3 1B (INT4/INT8, 2k-4k context)
-
-        � LLAMA-3.2 SERIES (Meta):
-        • Llama-3.2 1B/3B (INT8, 4k context)
-
-        � PHI-4 SERIES (Microsoft):
-        • Phi-4 Mini (INT8, 4k context)
-
-        � DOWNLOAD STATUS: Your app is ready for global model downloads via Nexa SDK integration!
-        """.trimIndent()
-    }
 }

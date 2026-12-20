@@ -1,4 +1,8 @@
 import AVFoundation
+import AVKit
+#if DEBUG
+import Combine
+#endif
 import Foundation
 import PhotosUI
 import Speech
@@ -27,7 +31,6 @@ struct URLReaderResult {
     let url: String
     let text: String
     let source: String
-    let truncated: Bool
 }
 
 actor WebSearchService {
@@ -168,8 +171,7 @@ actor WebSearchService {
         if let cached = articleCache[cacheKey], Date().timeIntervalSince(cached.savedAt) < Self.cacheLifetime {
             return URLReaderResult(
                 title: cached.article.title, url: cached.article.url,
-                text: String(cached.article.text.prefix(maxChars)), source: cached.article.source,
-                truncated: cached.article.text.count > maxChars
+                text: String(cached.article.text.prefix(maxChars)), source: cached.article.source
             )
         }
 
@@ -191,11 +193,10 @@ actor WebSearchService {
         let finalURL = http.url?.absoluteString ?? url.absoluteString
         let article = URLReaderResult(
             title: extractTitle(from: html).isEmpty ? "Content from \(domain(finalURL))" : extractTitle(from: html),
-            url: finalURL, text: text, source: domain(finalURL),
-            truncated: text.count >= Self.defaultReaderChars
+            url: finalURL, text: text, source: domain(finalURL)
         )
         articleCache[cacheKey] = CachedArticle(article: article, savedAt: Date())
-        return URLReaderResult(title: article.title, url: article.url, text: String(article.text.prefix(maxChars)), source: article.source, truncated: article.text.count > maxChars)
+        return URLReaderResult(title: article.title, url: article.url, text: String(article.text.prefix(maxChars)), source: article.source)
     }
 
     private func safeWebURL(_ value: String) -> URL? {
@@ -429,8 +430,7 @@ private let chatAppleFoundationModelId = "apple.foundation.system"
 private func chatAppleFoundationModelIfAvailable() -> AIModel? {
     #if canImport(FoundationModels)
     if #available(iOS 26.0, *) {
-        let model = SystemLanguageModel.default
-        guard model.isAvailable else { return nil }
+        guard let contextSize = AppleFoundationModelAvailability.contextSize() else { return nil }
 
         return AIModel(
             id: chatAppleFoundationModelId,
@@ -445,7 +445,7 @@ private func chatAppleFoundationModelIfAvailable() -> AIModel? {
             supportsThinking: false,
             supportsGpu: true,
             requirements: ModelRequirements(minRamGB: 8, recommendedRamGB: 8),
-            contextWindowSize: max(4096, model.contextSize),
+            contextWindowSize: max(4096, contextSize),
             modelFormat: .platform,
             additionalFiles: []
         )
@@ -750,6 +750,10 @@ class ChatViewModel: ObservableObject {
     private var settingsByModelId: [String: ModelGenerationSettings] = [:]
     private var contextResetStartBySessionId: [UUID: Int] = [:]
     private var isApplyingPersistedSettings = false
+    /// GGUF context limits read from model files, by model name. Reading a header on the main thread held up app launch
+    /// (the saved model is selected while this view model is created).
+    private var knownMaxContext: [String: Double] = [:]
+    private var pendingMaxContextReads: Set<String> = []
     @Published var currentSessionId: UUID = UUID()
     private var activeGeneratingMessageId: UUID?
     
@@ -864,7 +868,35 @@ class ChatViewModel: ObservableObject {
         } else {
             newChat()
         }
+
+        #if DEBUG
+        // Screenshot automation: show a prepared prompt and reply (with its token stats), without a model, in the
+        // app language (the exchange is replaced when the language changes).
+        if ScreenshotHooks.injectedChats != nil {
+            showInjectedChat(for: AppSettings.shared.selectedLanguage)
+            screenshotLanguageObserver = AppSettings.shared.$selectedLanguage
+                .dropFirst()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] language in self?.showInjectedChat(for: language) }
+        }
+        #endif
     }
+
+    #if DEBUG
+    private var screenshotLanguageObserver: AnyCancellable?
+
+    private func showInjectedChat(for language: AppLanguage) {
+        guard let injected = ScreenshotHooks.injectedChat(for: language) else { return }
+        let session = injected.session
+        if let index = chatStore.chatSessions.firstIndex(where: { $0.id == session.id }) {
+            chatStore.chatSessions[index] = session
+        } else {
+            chatStore.chatSessions.insert(session, at: 0)
+        }
+        currentSessionId = session.id
+        if chatModel(named: injected.model) != nil { selectedModelName = injected.model }
+    }
+    #endif
 
     var loadedModelName: String? { llmBackend.currentlyLoadedModel }
 
@@ -877,9 +909,11 @@ class ChatViewModel: ObservableObject {
         let modelMaxContext = LLMBackend.shared.modelMaxContextWindow(for: model)
         let desiredContextWindow = min(max(1, Int(contextWindow)), modelMaxContext)
 
+        // A model a feature loaded with its own settings is reloaded with AI Chat's (needsLoad compares them).
         if !force,
            llmBackend.currentlyLoadedModel == selectedModelName,
-           llmBackend.loadedContextWindow == desiredContextWindow {
+           llmBackend.loadedContextWindow == desiredContextWindow,
+           !llmBackend.needsLoad(model) {
             return
         }
         
@@ -906,6 +940,8 @@ class ChatViewModel: ObservableObject {
         llmBackend.enableThinking = enableThinking
         llmBackend.enableAgentTools = enableAgentTools
         llmBackend.selectedBackend = selectedBackend
+        // AI Chat's own per-model settings (GPU layers, flash streaming, thinking level), never a feature's.
+        llmBackend.settingsScope = nil
     }
 
     private var selectedModelId: String? {
@@ -915,15 +951,12 @@ class ChatViewModel: ObservableObject {
 
     private func loadSettingsForSelectedModel() {
         let settings: ModelGenerationSettings
-        let hasPersisted: Bool
 
         if let modelId = selectedModelId,
            let persisted = settingsByModelId[modelId] {
             settings = clampSettings(persisted, forModelName: selectedModelName)
-            hasPersisted = true
         } else {
             settings = clampSettings(Self.legacyDefaults(from: userDefaults), forModelName: selectedModelName)
-            hasPersisted = false
         }
 
         let adjusted = settings
@@ -992,9 +1025,13 @@ class ChatViewModel: ObservableObject {
             return fallback
         }
 
-        let modelMaxContext = Double(LLMBackend.shared.modelMaxContextWindow(for: model))
         var clamped = settings
-        clamped.contextWindow = min(max(1, clamped.contextWindow), modelMaxContext)
+        if let modelMaxContext = maxContext(for: model) {
+            clamped.contextWindow = min(max(1, clamped.contextWindow), modelMaxContext)
+        } else {
+            // Clamped once the file's limit has been read (readMaxContextInBackground).
+            clamped.contextWindow = max(1, clamped.contextWindow)
+        }
         // No max-tokens control in the UI: output may use the whole context (see ChatSettingsSheet).
         // Older saved settings carry a 512 cap, which reasoning models exhaust before answering.
         clamped.maxTokens = clamped.contextWindow
@@ -1002,6 +1039,31 @@ class ChatViewModel: ObservableObject {
         clamped.topP = min(max(0, clamped.topP), 1)
         clamped.temperature = min(max(0, clamped.temperature), 2)
         return clamped
+    }
+
+    /// The model's context limit, or nil while a GGUF model's header is being read off the main thread.
+    private func maxContext(for model: AIModel) -> Double? {
+        // Only a GGUF limit comes from the file; other formats use the catalog value without touching storage.
+        guard model.modelFormat == .gguf else { return Double(ModelFileLookup.modelMaxContextWindow(for: model)) }
+        if let known = knownMaxContext[model.name] { return known }
+        readMaxContextInBackground(model)
+        return nil
+    }
+
+    private func readMaxContextInBackground(_ model: AIModel) {
+        guard pendingMaxContextReads.insert(model.name).inserted else { return }
+        Task { [weak self] in
+            let cap = await Task.detached(priority: .userInitiated) {
+                ModelFileLookup.modelMaxContextWindow(for: model)
+            }.value
+            guard let self else { return }
+            self.pendingMaxContextReads.remove(model.name)
+            self.knownMaxContext[model.name] = Double(cap)
+            // Clamp and save the selected model's settings now that its limit is known.
+            if self.selectedModelName == model.name, Double(cap) < self.contextWindow {
+                self.persistCurrentModelSettingsIfNeeded()
+            }
+        }
     }
 
     private static func loadPerModelSettings(from defaults: UserDefaults) -> [String: ModelGenerationSettings] {
@@ -1067,7 +1129,7 @@ class ChatViewModel: ObservableObject {
 
     // MARK: - Web-search-enabled send
     @discardableResult
-    func sendMessageWithWebSearch(imageURL: URL? = nil, documentURL: URL? = nil, documentName: String? = nil) -> Bool {
+    func sendMessageWithWebSearch(documentURL: URL? = nil, documentName: String? = nil) -> Bool {
         let input = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return false }
         guard !isGenerating else { return false }
@@ -1257,7 +1319,7 @@ class ChatViewModel: ObservableObject {
 
         let generationPrompt: String = {
             if !input.isEmpty { return input }
-            if effectiveImageURL != nil { return "Describe this image." }
+            if let url = effectiveImageURL { return ChatVideoSampler.isVideo(url) ? "Describe this video." : "Describe this image." }
             if effectiveAudioURL != nil { return "Transcribe this audio." }
             if documentURL != nil { return "Summarize the attached document." }
             return ""
@@ -1289,7 +1351,8 @@ class ChatViewModel: ObservableObject {
 
         // Auto-update title
         if currentTitle == AppSettings.shared.localized("drawer_new_chat") {
-            let titleSeed = !input.isEmpty ? input : (effectiveImageURL != nil ? "Image" : (documentURL != nil ? documentName ?? "Document" : "Audio"))
+            let titleSeed = !input.isEmpty ? input : (effectiveImageURL.map { ChatVideoSampler.isVideo($0) ? AppSettings.shared.localized("attach_video") : "Image" }
+                ?? (documentURL != nil ? documentName ?? "Document" : "Audio"))
             currentTitle = String(titleSeed.prefix(20))
         }
 
@@ -1392,8 +1455,14 @@ class ChatViewModel: ObservableObject {
                 // Build a multi-turn prompt so the model sees the full conversation history.
                 // Images/audio attachments skip multi-turn formatting (handled by the VLM path).
                 let multiTurnPrompt: String
+                var liteRtHistory: [(isUser: Bool, text: String)] = []
                 if effectiveImageURL != nil || effectiveAudioURL != nil {
                     multiTurnPrompt = capturedPrompt
+                } else if await MainActor.run(body: { self.usesLiteRtHistory }) {
+                    multiTurnPrompt = capturedPrompt
+                    liteRtHistory = await MainActor.run {
+                        self.liteRtHistory(currentUserPrompt: capturedPrompt, ragPrefix: finalSystemPrompt)
+                    }
                 } else {
                     multiTurnPrompt = await MainActor.run {
                         self.buildMultiTurnPrompt(currentUserPrompt: capturedPrompt, ragPrefix: finalSystemPrompt)
@@ -1410,7 +1479,8 @@ class ChatViewModel: ObservableObject {
                     imageURL: effectiveImageURL,
                     audioURL: effectiveAudioURL,
                     systemPrompt: finalSystemPrompt,
-                    stopSequences: stopSeqs
+                    stopSequences: stopSeqs,
+                    liteRtHistory: liteRtHistory
                 ) { [weak self] content, tokens, tps in
                     Task { @MainActor [weak self] in
                         guard let self = self else { return }
@@ -1601,6 +1671,22 @@ class ChatViewModel: ObservableObject {
             // during streaming; this catches the final fragment after the last sentence boundary).
             let finishedMessage = msgs[idx]
             progressiveTTSFinish(fullContent: finishedMessage.content, messageKey: finishedMessage.id.uuidString)
+
+            #if DEBUG
+            // Screenshot automation: keep the exchange, in the format the screenshot injection reads.
+            if ScreenshotHooks.saveOutputs,
+               let session = chatStore.chatSessions.first(where: { $0.id == currentSessionId }),
+               let reply = session.messages.last(where: { !$0.isFromUser }) {
+                let mock = ScreenshotHooks.ChatMock(
+                    model: selectedModelName,
+                    prompt: session.messages.last(where: { $0.isFromUser })?.content ?? "",
+                    reply: reply.content,
+                    tokens: reply.tokenCount,
+                    tokensPerSecond: reply.tokensPerSecond
+                )
+                ScreenshotHooks.saveOutput(json: mock, as: "chat_mock.json")
+            }
+            #endif
         }
         activeGeneratingMessageId = nil
     }
@@ -1761,8 +1847,6 @@ class ChatViewModel: ObservableObject {
     // MARK: - Progressive TTS (sentence-by-sentence readout during streaming)
     /// Tracks how many characters of the current AI message have already been sent to TTS.
     private var ttsReadCursor: Int = 0
-    /// The key used for the current auto-readout turn, so we can stop it on new turn/chat switch.
-    private var autoReadoutKey: String?
 
     /// Called from `updateLastAIMessageSync` during streaming to progressively speak completed sentences.
     /// Extracts only the NEW delta text since last call and feeds it token-by-token into the TTS
@@ -1791,7 +1875,6 @@ class ChatViewModel: ObservableObject {
 
         guard !delta.isEmpty else { return }
 
-        autoReadoutKey = messageKey
         // Feed the delta into the streaming buffer; it will speak each sentence as it completes
         ttsManager.addStreamingToken(delta, fallbackLanguage: AppSettings.shared.selectedLanguage, key: messageKey)
     }
@@ -1819,7 +1902,7 @@ class ChatViewModel: ObservableObject {
         }
 
         // Flush any leftover text in the buffer (e.g. last sentence without punctuation)
-        ttsManager.flushStreamingBuffer(fallbackLanguage: AppSettings.shared.selectedLanguage, key: messageKey)
+        ttsManager.flushStreamingBuffer(fallbackLanguage: AppSettings.shared.selectedLanguage)
         ttsReadCursor = 0
     }
 
@@ -1974,35 +2057,12 @@ class ChatViewModel: ObservableObject {
         return parts.joined(separator: "\n")
     }
 
-    func buildMultiTurnPrompt(currentUserPrompt: String, ragPrefix: String? = nil) -> String {
-        let currentModel = chatModel(named: selectedModelName)
-
-        // Custom prompt template: user-typed format for imported models
-        if let template = currentModel?.promptTemplate, !template.isEmpty {
-            return buildCustomTemplatePrompt(template: template, currentUserPrompt: currentUserPrompt, ragPrefix: ragPrefix)
-        }
-
-        let modelName = selectedModelName.lowercased()
-        let modelSupportsThinking = chatModel(named: selectedModelName)?.supportsThinking == true
-        let isGemma      = modelName.contains("gemma")
-        let isGemma4     = isGemma && (modelName.contains("gemma 4") || modelName.contains("gemma-4")) && !modelName.contains("translate")
-        let isLlama      = modelName.contains("llama") || modelName.contains("mistral")
-        let isLlama3     = isLlama && (modelName.contains("llama-3") || modelName.contains("llama 3") || modelName.contains("llama-3."))
-        let isHarmonyModel = modelName.contains("gpt-oss") || modelName.contains("gpt_oss")
-        let isInkling = InklingFormat.isInklingName(modelName)
-        let isMuseGlimmer = currentModel?.chatTemplateFamily == .museGlimmer
-        let isGranite42  = modelName.contains("granite-4.2") || modelName.contains("granite 4.2")
-        let isGranite    = modelName.contains("granite") && !isGranite42
-        let isPhi4       = modelName.contains("phi-4") || modelName.contains("phi 4") || modelName.contains("phi4")
-        let isChatML     = modelName.contains("lfm") || modelName.contains("liquid")
-
-        // 1. Identify history (exclude placeholder turns).
-        // Respect context-reset boundary: if the context ring was previously reset,
-        // only feed messages from the reset point onward so the model truly forgets
-        // pre-reset history (matching what the display ring already shows).
+    /// The earlier chat turns that fit the loaded context window (newest kept, a too-long message cut in the middle),
+    /// respecting a context reset.
+    func slidingWindowHistory(currentUserPrompt: String, ragPrefix: String?) -> (history: [ChatMessage], ctx: Int, budget: Int, chars: Int) {
         let resetStart = contextResetStartBySessionId[currentSessionId] ?? 0
         let allHistory: [ChatMessage] = messages.count >= 2 ? Array(messages.dropLast(2)) : []
-        var history: [ChatMessage] = resetStart > 0 ? Array(allHistory.dropFirst(min(resetStart, allHistory.count))) : allHistory
+        let history: [ChatMessage] = resetStart > 0 ? Array(allHistory.dropFirst(min(resetStart, allHistory.count))) : allHistory
 
         // 2. Context Window Management (Sliding Window)
         // Size history budget from the actual loaded context window so prompt + response fit.
@@ -2059,7 +2119,53 @@ class ChatViewModel: ObservableObject {
                 break
             }
         }
-        history = truncatedHistory
+        return (truncatedHistory, effectiveCtxTokens, availableHistoryTokens, currentChars)
+    }
+
+    /// See AIModel.usesLiteRtHistory (Aion 1.0 Instruct LiteRT-LM).
+    var usesLiteRtHistory: Bool {
+        chatModel(named: selectedModelName)?.usesLiteRtHistory == true
+    }
+
+    /// The earlier turns for LiteRT-LM history: answers only, without thinking.
+    func liteRtHistory(currentUserPrompt: String, ragPrefix: String?) -> [(isUser: Bool, text: String)] {
+        slidingWindowHistory(currentUserPrompt: currentUserPrompt, ragPrefix: ragPrefix).history.compactMap { msg in
+            let raw = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = msg.isFromUser ? raw : getDisplayContentWithoutThinking(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : (msg.isFromUser, text)
+        }
+    }
+
+    func buildMultiTurnPrompt(currentUserPrompt: String, ragPrefix: String? = nil) -> String {
+        let currentModel = chatModel(named: selectedModelName)
+
+        // Custom prompt template: user-typed format for imported models
+        if let template = currentModel?.promptTemplate, !template.isEmpty {
+            return buildCustomTemplatePrompt(template: template, currentUserPrompt: currentUserPrompt, ragPrefix: ragPrefix)
+        }
+
+        let modelName = selectedModelName.lowercased()
+        let modelSupportsThinking = chatModel(named: selectedModelName)?.supportsThinking == true
+        let isGemma      = modelName.contains("gemma")
+        let isGemma4     = isGemma && (modelName.contains("gemma 4") || modelName.contains("gemma-4")) && !modelName.contains("translate")
+        let isLlama      = modelName.contains("llama") || modelName.contains("mistral")
+        let isLlama3     = isLlama && (modelName.contains("llama-3") || modelName.contains("llama 3") || modelName.contains("llama-3."))
+        let isHarmonyModel = modelName.contains("gpt-oss") || modelName.contains("gpt_oss")
+        let isInkling = InklingFormat.isInklingName(modelName)
+        let isMuseGlimmer = currentModel?.chatTemplateFamily == .museGlimmer
+        let isGranite42  = modelName.contains("granite-4.2") || modelName.contains("granite 4.2")
+        let isGranite    = modelName.contains("granite") && !isGranite42
+        let isPhi4       = modelName.contains("phi-4") || modelName.contains("phi 4") || modelName.contains("phi4")
+        let isChatML     = modelName.contains("lfm") || modelName.contains("liquid")
+
+        // 1. Identify history (exclude placeholder turns).
+        // Respect context-reset boundary: if the context ring was previously reset,
+        // only feed messages from the reset point onward so the model truly forgets
+        // pre-reset history (matching what the display ring already shows).
+        let window = slidingWindowHistory(currentUserPrompt: currentUserPrompt, ragPrefix: ragPrefix)
+        let truncatedHistory = window.history
+        let history = truncatedHistory
+        let effectiveCtxTokens = window.ctx, availableHistoryTokens = window.budget, currentChars = window.chars
 
         // 3. Build the Raw Prompt String
         var parts: [String] = []
@@ -2306,6 +2412,8 @@ struct MessageBubble: View {
     let onToggleTts: (() -> Void)?
     let isTtsSpeaking: Bool
     @State private var showActions = false
+    /// A video attachment playing full screen.
+    @State private var playingVideo: URL?
     @State private var isEditing = false
     @State private var editedText = ""
 
@@ -2352,14 +2460,24 @@ struct MessageBubble: View {
                         VStack(alignment: .trailing, spacing: 8) {
                             if let imagePath = message.attachmentImagePath,
                                          let uiImage = previewImage(from: imagePath) {
+                                let videoURL = resolveStoredAttachmentURL(imagePath).flatMap { ChatVideoSampler.isVideo($0) ? $0 : nil }
                                 Image(uiImage: uiImage)
                                     .resizable()
                                     .scaledToFit()
                                     .frame(maxWidth: 220)
                                     .clipShape(RoundedRectangle(cornerRadius: 14))
-                                    .onTapGesture {
-                                        onOpenImage?(imagePath)
+                                    .overlay {
+                                        if videoURL != nil {
+                                            Image(systemName: "play.circle.fill")
+                                                .font(.system(size: 48))
+                                                .foregroundStyle(.white)
+                                                .shadow(radius: 4)
+                                        }
                                     }
+                                    .onTapGesture {
+                                        if let videoURL { playingVideo = videoURL } else { onOpenImage?(imagePath) }
+                                    }
+                                    .accessibilityIdentifier(videoURL != nil ? "chat_video_attachment" : "chat_image_attachment")
                             }
 
                             if let audioPath = message.attachmentAudioPath,
@@ -2464,8 +2582,7 @@ struct MessageBubble: View {
                         ThinkingAwareResultContent(
                             content: message.content,
                             isGenerating: message.isGenerating,
-                            preferThinkingWhileStreaming: preferThinkingWhileStreaming,
-                            useChatRenderer: true
+                            preferThinkingWhileStreaming: preferThinkingWhileStreaming
                         )
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.vertical, 4)
@@ -2568,6 +2685,9 @@ struct MessageBubble: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .fullScreenCover(item: $playingVideo) { url in
+            ChatVideoPlayerView(url: url) { playingVideo = nil }
+        }
         .confirmationDialog(settings.localized("more_options"), isPresented: $showActions) {
             Button(settings.localized("copy_message")) {
                 onCopy()
@@ -2578,6 +2698,7 @@ struct MessageBubble: View {
 
     private func previewImage(from path: String) -> UIImage? {
         guard let resolvedURL = resolveStoredAttachmentURL(path) else { return nil }
+        if ChatVideoSampler.isVideo(resolvedURL) { return ChatVideoSampler.thumbnail(url: resolvedURL) }
 
         #if canImport(ImageIO)
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
@@ -3070,7 +3191,7 @@ private struct SelectableMarkdownText: UIViewRepresentable {
         let nsText = text as NSString
 
         // Bold: **text** or __text__
-        applyRegex(#"\*\*(.+?)\*\*|__(.+?)__"#, to: result, nsText: nsText) { range, match in
+        applyRegex(#"\*\*(.+?)\*\*|__(.+?)__"#, nsText: nsText) { range, match in
             let captureRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
             let boldFont = UIFont.boldSystemFont(ofSize: font.pointSize)
             result.addAttribute(.font, value: boldFont, range: captureRange)
@@ -3083,7 +3204,7 @@ private struct SelectableMarkdownText: UIViewRepresentable {
         let afterBold = result.string as NSString
 
         // Italic: *text* or _text_ (not inside bold)
-        applyRegex(#"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)|(?<!_)_(?!_)(.+?)(?<!_)_(?!_)"#, to: result, nsText: afterBold) { range, match in
+        applyRegex(#"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)|(?<!_)_(?!_)(.+?)(?<!_)_(?!_)"#, nsText: afterBold) { range, match in
             let captureRange = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
             let italicFont = UIFont.italicSystemFont(ofSize: font.pointSize)
             result.addAttribute(.font, value: italicFont, range: captureRange)
@@ -3093,7 +3214,7 @@ private struct SelectableMarkdownText: UIViewRepresentable {
 
         // Inline code: `text`
         let afterItalic = result.string as NSString
-        applyRegex(#"`([^`]+)`"#, to: result, nsText: afterItalic) { range, match in
+        applyRegex(#"`([^`]+)`"#, nsText: afterItalic) { range, match in
             let codeRange = match.range(at: 1)
             let codeFont = UIFont.monospacedSystemFont(ofSize: font.pointSize * 0.9, weight: .regular)
             let codeColor = UIColor(red: 0.79, green: 0.82, blue: 0.85, alpha: 1.0) // #c9d1d9
@@ -3121,7 +3242,7 @@ private struct SelectableMarkdownText: UIViewRepresentable {
     }
 
     /// Helper: apply regex replacements in reverse order to preserve indices.
-    private func applyRegex(_ pattern: String, to attrStr: NSMutableAttributedString, nsText: NSString, handler: (NSRange, NSTextCheckingResult) -> Void) {
+    private func applyRegex(_ pattern: String, nsText: NSString, handler: (NSRange, NSTextCheckingResult) -> Void) {
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return }
         let matches = regex.matches(in: nsText as String, options: [], range: NSRange(location: 0, length: nsText.length))
         // Process in reverse to keep ranges valid
@@ -3137,8 +3258,6 @@ struct ChatDrawerPanel: View {
     @ObservedObject var vm: ChatViewModel
     let onClose: () -> Void
     let onNavigateBack: () -> Void
-    let onNavigateToModels: () -> Void
-    let onNavigateToSettings: () -> Void
     var showsBackButton = true
     @State private var showDeleteAllAlert = false
 
@@ -3253,7 +3372,6 @@ struct ChatScreen: View {
     @EnvironmentObject var settings: AppSettings
     @StateObject private var vm = ChatViewModel()
     @ObservedObject private var ttsManager = OnDeviceTtsManager.shared
-    var onNavigateToSettings: () -> Void
     var onNavigateToModels: () -> Void
     var onNavigateBack: () -> Void
 
@@ -3263,6 +3381,10 @@ struct ChatScreen: View {
     @State private var copiedMessageId: UUID? = nil
     @State private var selectedImageItem: PhotosPickerItem?
     @State private var showPhotosPicker = false
+    /// The system camera, for a photo attached like a picked image (vision models).
+    @State private var showCameraCapture = false
+    /// The photo picker shows videos (attach menu's Video) instead of images; a video travels as the image attachment.
+    @State private var pickingVideo = false
     @State private var attachedImageURL: URL?
     @State private var attachedAudioURL: URL?
     @State private var attachedDocumentURL: URL?
@@ -3426,6 +3548,7 @@ struct ChatScreen: View {
                             }
                             TextField(settings.localized("type_a_message"), text: $vm.inputText, axis: .vertical)
                                 .lineLimit(1...6)
+                                .accessibilityIdentifier("chat_input")
                                 .padding(.horizontal, 16)
                                 .padding(.top, 14)
                                 .padding(.bottom, 8)
@@ -3467,7 +3590,13 @@ struct ChatScreen: View {
                                     && (attachSelectedModel?.supportsVision == true)
                                     && (attachSelectedModel.map { LLMBackend.shared.isVisionProjectorAvailable(for: $0) } ?? false)
                                 if attachCanVision {
-                                    Button(settings.localized("images"))    { showPhotosPicker = true }
+                                    Button(settings.localized("images"))    { pickingVideo = false; showPhotosPicker = true }
+                                    if attachSelectedModel?.takesVideo == true {
+                                        Button(settings.localized("attach_video")) { pickingVideo = true; showPhotosPicker = true }
+                                    }
+                                    if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                                        Button(settings.localized("attach_camera")) { showCameraCapture = true }
+                                    }
                                 }
                                 Button(settings.localized("documents")) { showDocumentImporter = true }
                                 Button(settings.localized("audio_file")){ showAudioTranscribeImporter = true }
@@ -3600,6 +3729,8 @@ struct ChatScreen: View {
                                     .background(vm.isGenerating ? Color.red.opacity(0.8) : Color.white)
                                     .clipShape(Circle())
                             }
+                            .accessibilityIdentifier("chat_send_button")
+                            .automationValue(vm.isGenerating ? "generating" : "idle")
                             .disabled(
                                 !vm.isGenerating
                                 && vm.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -3647,6 +3778,7 @@ struct ChatScreen: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text(vm.selectedModelName)
+                            .accessibilityIdentifier("chat_settings_button")
                             .font(.system(size: 14, weight: .bold))
                             .foregroundColor(.white)
                             .lineLimit(1)
@@ -3711,8 +3843,6 @@ struct ChatScreen: View {
                 vm: vm,
                 onClose: { showDrawer = false },
                 onNavigateBack: onNavigateBack,
-                onNavigateToModels: onNavigateToModels,
-                onNavigateToSettings: onNavigateToSettings,
                 showsBackButton: !hasVerticalBar
             )
             .environmentObject(settings)
@@ -3765,7 +3895,24 @@ struct ChatScreen: View {
                     }
                 }
         )
-        .photosPicker(isPresented: $showPhotosPicker, selection: $selectedImageItem, matching: .images)
+        .photosPicker(isPresented: $showPhotosPicker, selection: $selectedImageItem, matching: pickingVideo ? .videos : .images)
+        .fullScreenCover(isPresented: $showCameraCapture) {
+            CameraCapturePicker(allowsVideo: chatModel(named: vm.selectedModelName)?.takesVideo == true) { capture in
+                showCameraCapture = false
+                switch capture {
+                case .photo(let image):
+                    if let data = image.jpegData(compressionQuality: 0.9) {
+                        attachedImageURL = writeAttachmentData(data, preferredExtension: "jpg")
+                    }
+                case .video(let url):
+                    // The camera's file is temporary: keep a copy, as for a video from Photos.
+                    attachedImageURL = copyAttachmentToTemp(url, preferredExtension: url.pathExtension.isEmpty ? "mov" : url.pathExtension)
+                case nil:
+                    break
+                }
+            }
+            .ignoresSafeArea()
+        }
         .onChange(of: selectedImageItem) { _, item in
             guard let item else {
                 attachedImageURL = nil
@@ -3773,6 +3920,14 @@ struct ChatScreen: View {
             }
 
             Task {
+                if pickingVideo {
+                    if let movie = try? await item.loadTransferable(type: PickedMovie.self) {
+                        let copied = copyAttachmentToTemp(movie.url, preferredExtension: movie.url.pathExtension)
+                        try? FileManager.default.removeItem(at: movie.url)
+                        await MainActor.run { attachedImageURL = copied }
+                    }
+                    return
+                }
                 if let sourceURL = try? await item.loadTransferable(type: URL.self),
                    let copiedURL = copyAttachmentToTemp(sourceURL, preferredExtension: sourceURL.pathExtension) {
                     await MainActor.run {
@@ -4021,19 +4176,11 @@ struct ChatScreen: View {
         .padding(.horizontal, 32)
     }
     
+    /// From the download manager's state: this runs on every redraw, and checking each model's files here held up
+    /// the screen and the settings sheet opened over it.
     private var downloadedModels: [AIModel] {
-        let legacyModelsDir: URL? = {
-            guard let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
-            return documentsDir.appendingPathComponent("models")
-        }()
-
-        var models = ModelData.allModels().filter { model in
-            if model.isDependencyOnly { return false }
-            if model.name.hasPrefix("Translate Gemma") { return false }
-            if !model.isLanguageModel { return false }
-
-            guard ModelData.isModelFullyAvailableLocally(model) else { return false }
-            return true
+        var models = DownloadedModelCatalog.downloaded().filter { model in
+            !model.name.hasPrefix("Translate Gemma") && model.isLanguageModel
         }
 
         if let appleModel = chatAppleFoundationModelIfAvailable(),
@@ -4088,6 +4235,7 @@ private struct FullScreenImagePreview: View {
 
     private func loadImage() -> UIImage? {
         guard let resolvedURL = resolveStoredAttachmentURL(path) else { return nil }
+        if ChatVideoSampler.isVideo(resolvedURL) { return ChatVideoSampler.thumbnail(url: resolvedURL) }
         return UIImage(contentsOfFile: resolvedURL.path)
     }
 }
@@ -4169,4 +4317,113 @@ private extension UIView {
         if let sv = self as? UIScrollView { return sv }
         return superview?.nearestScrollView()
     }
+}
+
+/// The system camera for one photo, or (`allowsVideo`, for models that take video) a photo or a video of at most
+/// ChatVideoSampler.maxSeconds, switched in the camera itself. `onDone` gets what was taken, or nil when the user cancels.
+struct CameraCapturePicker: UIViewControllerRepresentable {
+    enum Capture {
+        case photo(UIImage)
+        case video(URL)
+    }
+
+    var allowsVideo = false
+    let onDone: (Capture?) -> Void
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        if allowsVideo, UIImagePickerController.availableMediaTypes(for: .camera)?.contains(UTType.movie.identifier) == true {
+            picker.mediaTypes = [UTType.image.identifier, UTType.movie.identifier]
+            picker.videoMaximumDuration = TimeInterval(ChatVideoSampler.maxSeconds)
+            picker.videoQuality = .typeHigh
+        }
+        picker.cameraCaptureMode = .photo
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(onDone: onDone) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let onDone: (Capture?) -> Void
+        init(onDone: @escaping (Capture?) -> Void) { self.onDone = onDone }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let url = info[.mediaURL] as? URL {
+                onDone(.video(url))
+            } else if let image = info[.originalImage] as? UIImage {
+                onDone(.photo(image))
+            } else {
+                onDone(nil)
+            }
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            onDone(nil)
+        }
+    }
+}
+
+/// A video from the photo picker, copied out of the picker's temporary file.
+struct PickedMovie: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
+            let destination = FileManager.default.temporaryDirectory
+                .appendingPathComponent("chat_video_in_\(UUID().uuidString)").appendingPathExtension(ext)
+            try FileManager.default.copyItem(at: received.file, to: destination)
+            return PickedMovie(url: destination)
+        }
+    }
+}
+
+/// A chat video played full screen, from the start, with the system's controls.
+struct ChatVideoPlayerView: View {
+    let url: URL
+    let onClose: () -> Void
+    @State private var player: AVPlayer?
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black.ignoresSafeArea()
+            if let player {
+                VideoPlayer(player: player).ignoresSafeArea()
+            }
+            closeButton
+                .padding()
+                .accessibilityIdentifier("chat_video_close")
+        }
+        .onAppear {
+            let player = AVPlayer(url: url)
+            self.player = player
+            player.play()
+        }
+        .onDisappear { player?.pause() }
+    }
+
+    @ViewBuilder
+    private var closeButton: some View {
+        let label = Image(systemName: "xmark")
+            .font(.system(size: 17, weight: .semibold))
+            .frame(width: 44, height: 44)
+        if #available(iOS 26.0, *) {
+            Button(action: onClose) { label }.buttonStyle(.glass)
+        } else {
+            Button(action: onClose) { label }
+                .foregroundStyle(.white)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+    }
+}
+
+extension URL: @retroactive Identifiable {
+    public var id: String { absoluteString }
 }

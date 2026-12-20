@@ -1,5 +1,10 @@
 package com.llmhub.llmhub.viewmodels
 
+import com.llmhub.llmhub.data.lfm3AudioLimitMs
+
+import com.llmhub.llmhub.data.isLfm3Speech
+
+
 import android.content.Context
 import android.net.Uri
 import android.graphics.Bitmap
@@ -8,7 +13,10 @@ import com.llmhub.llmhub.utils.loadInferenceBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.SavedStateHandle
+import com.llmhub.llmhub.data.isLiteRtLmGemma4_12B
+import com.llmhub.llmhub.data.defaultLlmBackend
 import com.llmhub.llmhub.data.*
+import com.llmhub.llmhub.utils.VideoSampler
 import com.llmhub.llmhub.inference.InferenceService
 import com.llmhub.llmhub.repository.ChatRepository
 import com.llmhub.llmhub.components.parseThinkingAndAnswer
@@ -20,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +41,7 @@ import com.llmhub.llmhub.data.isModelFileValid
 import com.llmhub.llmhub.data.ThemePreferences
 import com.llmhub.llmhub.embedding.RagServiceManager
 import com.llmhub.llmhub.embedding.ContextChunk
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import androidx.lifecycle.ViewModelProvider
 import androidx.activity.ComponentActivity
 import com.llmhub.llmhub.ui.components.TtsService
@@ -55,6 +64,10 @@ class ChatViewModel(
     private val modelPrefs = ModelPreferences(context)
 
     companion object {
+        /** What a video sent without a question asks (as on iOS). */
+        private const val VIDEO_DEFAULT_QUESTION = "Describe this video."
+        /** LiteRT-LM takes a video as separate images (VideoSampler.forModel): one frame a second from the start. */
+        private const val VIDEO_FRAMES_NOTE = "The images are frames of one video, one per second from the start, in order."
         private const val KEY_CURRENT_CHAT_ID = "current_chat_id"
         private const val KEY_CURRENT_MODEL_NAME = "current_model_name"
         private const val KEY_IS_GENERATING = "is_generating"
@@ -86,8 +99,8 @@ class ChatViewModel(
     val selectedModel: StateFlow<LLMModel?> = _selectedModel.asStateFlow()
     
     // Selected backend for model loading
-    private val _selectedBackend = MutableStateFlow<LlmInference.Backend?>(null)
-    val selectedBackend: StateFlow<LlmInference.Backend?> = _selectedBackend.asStateFlow()
+    private val _selectedBackend = MutableStateFlow<LlmBackend?>(null)
+    val selectedBackend: StateFlow<LlmBackend?> = _selectedBackend.asStateFlow()
 
     // Optional selected NPU device id when user chooses NPU for GGUF
     private val _selectedNpuDeviceId = MutableStateFlow<String?>(null)
@@ -302,15 +315,18 @@ class ChatViewModel(
     var currentModel: LLMModel? = null
         private set
     private var backendExplicitlySet = false
+    // switchModelWithBackend: one load at a time, the newest request wins
+    private val switchMutex = kotlinx.coroutines.sync.Mutex()
+    @Volatile private var switchRequest = 0
     
     // Load saved settings from SharedPreferences
     private fun loadSavedSettings() {
         // Restore backend
-        val savedBackendName = prefs.getString("selected_backend", LlmInference.Backend.GPU.name)
+        val savedBackendName = prefs.getString("selected_backend", LlmBackend.CPU.name)
         _selectedBackend.value = try {
-            LlmInference.Backend.valueOf(savedBackendName ?: LlmInference.Backend.GPU.name)
+            LlmBackend.valueOf(savedBackendName ?: LlmBackend.CPU.name)
         } catch (_: IllegalArgumentException) {
-            LlmInference.Backend.GPU
+            LlmBackend.CPU
         }
         
         // Restore modality settings
@@ -364,23 +380,8 @@ class ChatViewModel(
                 _currentChat.value = repository.getChatById(chatId)
             }
         }
-        val isLiteRtLmGemma4_12B = model.modelFormat == "litertlm" &&
-            (model.name.contains("Gemma-4 12B", ignoreCase = true) || model.name.contains("Gemma 4 12B", ignoreCase = true))
-        if (isLiteRtLmGemma4_12B) {
-            _selectedBackend.value = LlmInference.Backend.GPU
-            _selectedNpuDeviceId.value = null
-        } else if (model.modelFormat == "gguf") {
-            _selectedBackend.value = LlmInference.Backend.CPU
-            _selectedNpuDeviceId.value = null
-        } else {
-            if (_selectedBackend.value == null || (!model.supportsGpu && _selectedBackend.value == LlmInference.Backend.GPU)) {
-                _selectedBackend.value = if (model.supportsGpu) {
-                    LlmInference.Backend.GPU
-                } else {
-                    LlmInference.Backend.CPU
-                }
-            }
-        }
+        _selectedBackend.value = model.defaultLlmBackend()
+        if (model.isLiteRtLmGemma4_12B() || model.modelFormat == "gguf") _selectedNpuDeviceId.value = null
         saveChatSettings()
     }
 
@@ -394,13 +395,13 @@ class ChatViewModel(
                 if (currentlyLoaded?.name == model.name) {
                     if (inferenceService.isNpuBackendEnabled()) {
                         _selectedNpuDeviceId.value = "dev0"
-                        _selectedBackend.value = LlmInference.Backend.GPU
+                        _selectedBackend.value = LlmBackend.GPU
                     } else if (inferenceService.isGpuBackendEnabled()) {
                         _selectedNpuDeviceId.value = null
-                        _selectedBackend.value = LlmInference.Backend.GPU
+                        _selectedBackend.value = LlmBackend.GPU
                     } else {
                         _selectedNpuDeviceId.value = null
-                        _selectedBackend.value = LlmInference.Backend.CPU
+                        _selectedBackend.value = LlmBackend.CPU
                     }
                     isVisionDisabled = inferenceService.isVisionCurrentlyDisabled()
                     isAudioDisabled = inferenceService.isAudioCurrentlyDisabled()
@@ -411,24 +412,14 @@ class ChatViewModel(
                 val cfg = modelPrefs.getModelConfig(model.name)
                 if (cfg != null) {
                     _selectedBackend.value = cfg.backend?.let {
-                        try { LlmInference.Backend.valueOf(it) } catch (_: Exception) { if (model.modelFormat == "gguf") LlmInference.Backend.CPU else LlmInference.Backend.GPU }
-                    } ?: if (model.modelFormat == "gguf") LlmInference.Backend.CPU else LlmInference.Backend.GPU
+                        try { LlmBackend.valueOf(it) } catch (_: Exception) { model.defaultLlmBackend() }
+                    } ?: model.defaultLlmBackend()
                     _selectedNpuDeviceId.value = cfg.deviceId
                     isVisionDisabled = cfg.disableVision
                     isAudioDisabled = cfg.disableAudio
                 } else {
-                    val isLiteRtLmGemma4_12B = model.modelFormat == "litertlm" &&
-                        (model.name.contains("Gemma-4 12B", ignoreCase = true) || model.name.contains("Gemma 4 12B", ignoreCase = true))
-                    if (isLiteRtLmGemma4_12B) {
-                        _selectedBackend.value = LlmInference.Backend.GPU
-                        _selectedNpuDeviceId.value = null
-                    } else if (model.modelFormat == "gguf") {
-                        _selectedBackend.value = LlmInference.Backend.CPU
-                        _selectedNpuDeviceId.value = null
-                    } else {
-                        _selectedBackend.value = if (model.supportsGpu) LlmInference.Backend.GPU else LlmInference.Backend.CPU
-                        _selectedNpuDeviceId.value = null
-                    }
+                    _selectedBackend.value = model.defaultLlmBackend()
+                    _selectedNpuDeviceId.value = null
                 }
             } catch (e: Exception) {
                 Log.w("ChatViewModel", "Failed to load settings for model ${model.name}: ${e.message}")
@@ -437,7 +428,7 @@ class ChatViewModel(
     }
     
     // Public method to select backend and persist
-    fun selectBackend(backend: LlmInference.Backend, deviceId: String? = null) {
+    fun selectBackend(backend: LlmBackend, deviceId: String? = null) {
         _selectedBackend.value = backend
         _selectedNpuDeviceId.value = deviceId
         backendExplicitlySet = true
@@ -472,6 +463,8 @@ class ChatViewModel(
     
     // Keep reference to the running generation so the UI can interrupt it
     private var generationJob: Job? = null
+    /** initializeChat's reset of the previous chat's session; sendMessage waits for it. */
+    private var sessionResetJob: Job? = null
     
     // Keep reference to message collection to prevent multiple collectors
     private var messageCollectionJob: Job? = null
@@ -489,39 +482,62 @@ class ChatViewModel(
     }
 
     /**
-     * Check if we need to restore generation state after configuration change
+     * Debug screenshot mock mode: chat_mock.json's model ("model_android" of its "en" entry, a catalog name) shows as the loaded model;
+     * nothing is loaded. Null outside mock mode.
      */
-    private fun checkAndRestoreGenerationState(context: Context) {
-        if (isGenerating && generationJob?.isActive != true) {
-            // Generation was interrupted by configuration change, try to restore
-            Log.d("ChatViewModel", "Detected interrupted generation, checking for incomplete messages")
-            
-            viewModelScope.launch {
-                val chatId = currentChatId ?: return@launch
-                val messages = repository.getMessagesForChatSync(chatId)
-                
-                // Find the last message that might be incomplete
-                val lastBotMessage = messages.lastOrNull { !it.isFromUser }
-                if (lastBotMessage != null && lastBotMessage.content.trim() == "…") {
-                    Log.d("ChatViewModel", "Found incomplete message, cleaning up generation state")
-                    // Clean up the incomplete message placeholder
-                    val updatedStreaming = _streamingContents.value.toMutableMap()
-                    updatedStreaming.remove(lastBotMessage.id)
-                    _streamingContents.value = updatedStreaming
-                    
-                    // Reset generation state
-                    isGenerating = false
-                    _isLoading.value = false
-                    _isLoadingModel.value = false
-                }
+    private fun screenshotMockModel(): LLMModel? {
+        val name = com.llmhub.llmhub.debug.ScreenshotHooks.mockEntry("chat_mock.json", "en")?.optString("model_android")
+            ?.takeIf { it.isNotBlank() } ?: return null
+        return ModelData.models.firstOrNull { it.name == name }?.copy(isDownloaded = true)
+    }
+
+    /**
+     * Debug screenshot mock mode: [text] is sent and chat_mock.json's reply (the entry for the screen's language) comes
+     * back with its token count and speed, as a finished generation would leave it. No model runs.
+     */
+    private fun sendScreenshotMockReply(context: Context, chatId: String, text: String) {
+        val entry = com.llmhub.llmhub.debug.ScreenshotHooks.mockEntry(
+            "chat_mock.json", com.llmhub.llmhub.debug.ScreenshotHooks.screenLanguage()
+        ) ?: return
+        viewModelScope.launch {
+            repository.addMessage(chatId, text, isFromUser = true)
+            if (repository.getMessagesForChatSync(chatId).size == 1) {
+                repository.updateChatTitle(chatId, text.take(50))
+                _currentChat.value = repository.getChatById(chatId)
             }
+            val replyId = repository.addMessage(chatId, entry.optString("reply"), isFromUser = false)
+            // No stats line unless the mock gives both numbers (a speed is shown only when measured on a device).
+            if (entry.has("tokens") && entry.has("tokens_per_second")) {
+                repository.updateMessageStats(replyId, entry.optInt("tokens"), entry.optDouble("tokens_per_second"))
+            }
+        }
+    }
+
+    /**
+     * Debug screenshot mock mode: the open chat's mock turn ([sendScreenshotMockReply]: its first prompt and last
+     * reply) and its title switch to chat_mock.json's entry for [language] (an app language code), so the prompt and
+     * the reply follow the screen's language. Nothing outside mock mode.
+     */
+    fun showScreenshotMockLanguage(language: String) {
+        if (!com.llmhub.llmhub.debug.ScreenshotHooks.mockActive()) return
+        val entry = com.llmhub.llmhub.debug.ScreenshotHooks.mockEntry("chat_mock.json", language) ?: return
+        val prompt = entry.optString("prompt")
+        viewModelScope.launch {
+            val chatId = _currentChat.value?.id ?: return@launch
+            val messages = repository.getMessagesForChatSync(chatId)
+            val promptMessage = messages.firstOrNull { it.isFromUser } ?: return@launch
+            val replyMessage = messages.lastOrNull { !it.isFromUser } ?: return@launch
+            repository.updateMessageContent(promptMessage.id, prompt)
+            repository.updateMessageContent(replyMessage.id, entry.optString("reply"))
+            repository.updateChatTitle(chatId, prompt.take(50))
+            _currentChat.value = repository.getChatById(chatId)
         }
     }
 
     fun syncCurrentlyLoadedModel() {
         viewModelScope.launch {
             try {
-                val loadedModel = inferenceService.getCurrentlyLoadedModel()
+                val loadedModel = screenshotMockModel() ?: inferenceService.getCurrentlyLoadedModel()
                 _currentlyLoadedModel.value = loadedModel
                 // Also update the local currentModel to keep them in sync
                 currentModel = loadedModel
@@ -531,13 +547,13 @@ class ChatViewModel(
                     // Sync the backend and deviceId from the inference service
                     if (inferenceService.isNpuBackendEnabled()) {
                         _selectedNpuDeviceId.value = "dev0"
-                        _selectedBackend.value = LlmInference.Backend.GPU
+                        _selectedBackend.value = LlmBackend.GPU
                     } else if (inferenceService.isGpuBackendEnabled()) {
                         _selectedNpuDeviceId.value = null
-                        _selectedBackend.value = LlmInference.Backend.GPU
+                        _selectedBackend.value = LlmBackend.GPU
                     } else {
                         _selectedNpuDeviceId.value = null
-                        _selectedBackend.value = LlmInference.Backend.CPU
+                        _selectedBackend.value = LlmBackend.CPU
                     }
                 }
                 
@@ -562,9 +578,10 @@ class ChatViewModel(
         messageCollectionJob?.cancel()
 
         // Close previous chat session if switching chats
+        var previousChatId: String? = null
         if (currentChatId != null && currentChatId != chatId) {
             Log.d("ChatViewModel", "Switching from chat ${currentChatId} to chat $chatId")
-            val previousChatId = currentChatId!!
+            previousChatId = currentChatId!!
             
             // Cancel any ongoing generation before switching
             generationJob?.cancel()
@@ -572,24 +589,32 @@ class ChatViewModel(
             
             // Clear any streaming state
             _streamingContents.value = emptyMap()
-            
-            // Reset chat session synchronously to prevent session conflicts
-            try {
-                runBlocking {
-                    inferenceService.resetChatSession(previousChatId)
-                }
-                Log.d("ChatViewModel", "Completed session cleanup for chat switch")
-            } catch (e: Exception) {
-                Log.w("ChatViewModel", "Error during session cleanup: ${e.message}")
-            }
         }
 
-        // Remember the previously loaded model to preserve it across chat switches
-        // Use the inference service's currently loaded model as the source of truth
-        val previousModel = inferenceService.getCurrentlyLoadedModel()
-        Log.d("ChatViewModel", "Current model before switch: ${previousModel?.name ?: "None"}")
+        // Reset the previous chat's session first, as before, but suspending instead of blocking the main thread
+        // (runBlocking here froze the screen while the engine was still busy: ANR in 4.8.0). The setup below and any
+        // message sent meanwhile (sendMessage waits for this job) still run after the reset. Only the reset is
+        // waited for: the setup coroutine keeps a child collecting the chat's messages, so it never completes.
+        val resetJob = previousChatId?.let { previous ->
+            viewModelScope.launch {
+                try {
+                    inferenceService.resetChatSession(previous)
+                    Log.d("ChatViewModel", "Completed session cleanup for chat switch")
+                } catch (e: Exception) {
+                    Log.w("ChatViewModel", "Error during session cleanup: ${e.message}")
+                }
+            }
+        }
+        sessionResetJob = resetJob
 
         viewModelScope.launch {
+            resetJob?.join()
+
+            // Remember the previously loaded model to preserve it across chat switches
+            // Use the inference service's currently loaded model as the source of truth
+            val previousModel = inferenceService.getCurrentlyLoadedModel()
+            Log.d("ChatViewModel", "Current model before switch: ${previousModel?.name ?: "None"}")
+
             // Load the models synchronously so we know what's available before creating/attaching a chat
             loadAvailableModelsSync(context)
 
@@ -780,106 +805,24 @@ class ChatViewModel(
     }
 
     /**
-     * Load downloaded models synchronously so callers can rely on the result immediately.
+     * Load downloaded models so callers can rely on the result immediately. The list comes from
+     * ModelAvailabilityProvider (off the main thread, checked once per app run and again only when the models folder
+     * changes): checking every catalog model's files here ran on the main thread each time a chat opened.
      */
     private suspend fun loadAvailableModelsSync(context: Context) {
-        val downloadedModels: List<LLMModel> = ModelData.models
-            .filter { it.category != "embedding" && it.category != "asr" && it.category != "tts" && it.category != "music_generation" && it.category != "video_generation" && it.category != com.llmhub.llmhub.data.InpaintModels.CATEGORY && !it.name.contains("Projector", ignoreCase = true) }
-            .mapNotNull { model: LLMModel ->
-            var isAvailable = false
-            var actualSize = model.sizeBytes
-
-            // Check if model is available in assets (priority)
-            val assetPath = if (model.url.startsWith("file://models/")) {
-                model.url.removePrefix("file://")
-            } else {
-                "models/${model.localFileName()}"
+        val catalogOrder = ModelData.models.withIndex().associate { it.value.name to it.index }
+        val allAvailableModels = com.llmhub.llmhub.data.ModelAvailabilityProvider.loadAvailableModels(context)
+            .filter {
+                it.category != "embedding" && it.category != "asr" && it.category != "tts" &&
+                    it.category != "music_generation" && it.category != "video_generation" &&
+                    it.category != com.llmhub.llmhub.data.InpaintModels.CATEGORY &&
+                    it.category != com.llmhub.llmhub.data.BgRemovalModels.CATEGORY &&
+                    // Image generation models are for Image Generator, not AI Chat
+                    it.category != "qnn_npu" && it.category != "mnn_cpu" &&
+                    !it.name.contains("Projector", ignoreCase = true)
             }
-
-            try {
-                context.assets.open(assetPath).use { inputStream ->
-                    actualSize = inputStream.available().toLong()
-                    isAvailable = true
-                    Log.d("ChatViewModel", "Found model in assets: $assetPath (${actualSize / (1024*1024)} MB)")
-                }
-            } catch (e: Exception) {
-                // Model not in assets, check files directory
-                val modelsDir = File(context.filesDir, "models")
-                
-                // Check for ONNX models with additional files first
-                if (model.modelFormat == "onnx" && model.additionalFiles.isNotEmpty()) {
-                    val modelDirName = model.name.replace(" ", "_").replace(Regex("[^a-zA-Z0-9_.-]"), "")
-                    val onnxModelDir = File(modelsDir, modelDirName)
-                    
-                    if (onnxModelDir.exists() && onnxModelDir.isDirectory) {
-                        val files = onnxModelDir.listFiles() ?: emptyArray()
-                        val fileCount = files.filter { it.length() > 0 }.size
-                        val expectedFileCount = 1 + model.additionalFiles.size
-                        val totalSize = files.sumOf { it.length() }
-                        
-                        if (fileCount >= expectedFileCount) {
-                            isAvailable = true
-                            actualSize = totalSize
-                            Log.d("ChatViewModel", "Found ONNX model in ${onnxModelDir.absolutePath} with $fileCount files (${totalSize / (1024*1024)} MB)")
-                        } else {
-                            Log.d("ChatViewModel", "ONNX model incomplete: only $fileCount/$expectedFileCount files in ${onnxModelDir.absolutePath}")
-                        }
-                    }
-                } else {
-                    // Regular single-file models
-                    val primaryFile = File(modelsDir, model.localFileName())
-                    val legacyFile = File(modelsDir, "${model.name.replace(" ", "_")}.gguf")
-
-                    // Migrate legacy file if needed
-                    if (!primaryFile.exists() && legacyFile.exists()) {
-                        legacyFile.renameTo(primaryFile)
-                    }
-
-                    if (primaryFile.exists()) {
-                        // Only treat as available if file is fully downloaded (at least 99% of expected size)
-                        val sizeKnown = model.sizeBytes > 0
-                        val sizeOk = if (sizeKnown) {
-                            primaryFile.length() >= (model.sizeBytes * 0.99).toLong()
-                        } else {
-                            primaryFile.length() >= 10L * 1024 * 1024 // Fallback for unknown size: at least 10MB
-                        }
-                        val valid = isModelFileValid(primaryFile, model.modelFormat)
-                        if (sizeOk && valid) {
-                            isAvailable = true
-                            actualSize = primaryFile.length()
-                            Log.d("ChatViewModel", "Found VALID model in files: ${primaryFile.absolutePath} (${actualSize / (1024*1024)} MB)")
-                        } else {
-                            Log.d("ChatViewModel", "Ignoring incomplete/invalid model file: ${primaryFile.absolutePath} sizeOk=$sizeOk valid=$valid size=${primaryFile.length()}/${model.sizeBytes}")
-                        }
-                    }
-                }
-            }
-
-            if (isAvailable) {
-                model.copy(isDownloaded = true, sizeBytes = actualSize)
-            } else {
-                null
-            }
-        }
-
-        // Get imported models from ModelDownloadViewModel
-        val importedModels = try {
-            // Get ModelDownloadViewModel instance to access imported models
-            val modelDownloadViewModel = androidx.lifecycle.ViewModelProvider(
-                context as androidx.activity.ComponentActivity,
-                androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(context.application)
-            )[ModelDownloadViewModel::class.java]
-            // Filter out image generation models (qnn_npu, mnn_cpu) - those are for Image Generator, not AI Chat
-            modelDownloadViewModel.getImportedModels().filter { 
-                it.category != "qnn_npu" && it.category != "mnn_cpu" 
-            }
-        } catch (e: Exception) {
-            Log.w("ChatViewModel", "Could not get imported models: ${e.message}")
-            emptyList<LLMModel>()
-        }
-        
-        // Combine downloaded and imported models
-        val allAvailableModels = downloadedModels + importedModels
+            // Catalog order first, then imported models, as before.
+            .sortedBy { catalogOrder[it.name] ?: Int.MAX_VALUE }
         
         _availableModels.value = allAvailableModels
         
@@ -887,6 +830,12 @@ class ChatViewModel(
         if (currentModel != null && !allAvailableModels.any { it.name == currentModel?.name }) {
             Log.d("ChatViewModel", "Current model ${currentModel?.name} is no longer available")
             currentModel = null
+        }
+        // A model deleted since it was picked (AI Models or Settings > Storage) is no longer selected.
+        val selected = _selectedModel.value
+        if (selected != null && allAvailableModels.none { it.name == selected.name }) {
+            Log.d("ChatViewModel", "Selected model ${selected.name} is no longer downloaded")
+            _selectedModel.value = null
         }
     }
 
@@ -908,11 +857,19 @@ class ChatViewModel(
 
         if (messageText.isEmpty() && attachmentUri == null && audioData == null) return
 
+        if (com.llmhub.llmhub.debug.ScreenshotHooks.mockActive() && messageText.isNotEmpty()) {
+            sendScreenshotMockReply(context, chatId, messageText)
+            return
+        }
+
         // Set loading state immediately to provide responsive UI feedback
         _isLoading.value = true
         isGenerating = true
 
+    val pendingReset = sessionResetJob
     viewModelScope.launch {
+            // A chat switch's session reset finishes before this message is handled.
+            pendingReset?.join()
             // Small delay to allow keyboard dismissal animation to complete
             // This prevents heavy processing from interfering with the keyboard animation
             kotlinx.coroutines.delay(150)
@@ -993,7 +950,7 @@ class ChatViewModel(
                     
                     if (attachmentFileInfo == null) {
                         Log.e("ChatViewModel", "Failed to get file info for URI: $attachmentUri")
-                        val errorMessage = "📄 **File Processing Error**\n\nCould not process the selected file. This might be due to:\n\n❌ **File access issues**\n❌ **Corrupted file**\n❌ **System permissions**\n\n---\n\n💡 **Try:** Selecting a different file or restarting the app."
+                        val errorMessage = context.getString(R.string.chat_file_error)
                         repository.addMessage(chatId, errorMessage, isFromUser = false)
                         _isLoading.value = false
                         isGenerating = false
@@ -1003,7 +960,7 @@ class ChatViewModel(
                     // Check if file type is unknown/unsupported
                     if (attachmentFileInfo.type == FileUtils.SupportedFileType.UNKNOWN) {
                         Log.w("ChatViewModel", "Unsupported file type for: ${attachmentFileInfo.name}")
-                        val errorMessage = "📄 **Unsupported File Type**\n\nThe file **${attachmentFileInfo.name}** is not supported. Please try one of these formats:\n\n🖼️ **Images:** JPG, PNG, GIF, WebP\n📝 **Text:** TXT, MD, CSV, JSON, XML\n📄 **Documents:** PDF, DOC, DOCX, XLS, XLSX, PPT, PPTX\n\n---\n\n💡 **Tip:** Make sure the file isn't corrupted and try again!"
+                        val errorMessage = context.getString(R.string.chat_file_unsupported, attachmentFileInfo.name)
                         repository.addMessage(chatId, errorMessage, isFromUser = false)
                         _isLoading.value = false
                         isGenerating = false
@@ -1043,6 +1000,17 @@ class ChatViewModel(
                             processedAttachmentUri = copyImageToInternalStorage(context, attachmentUri)
                             Log.d("ChatViewModel", "Copied image to internal storage: $processedAttachmentUri")
                         }
+
+                        FileUtils.SupportedFileType.VIDEO -> {
+                            if (currentModel?.takesVideo() != true) {
+                                val errorMessage = context.getString(R.string.video_cannot_send, currentModel?.name ?: "")
+                                repository.addMessage(chatId, errorMessage, isFromUser = false)
+                                _isLoading.value = false
+                                isGenerating = false
+                                return@launch
+                            }
+                            processedAttachmentUri = FileUtils.copyFileToInternalStorage(context, attachmentUri, attachmentFileInfo.name)
+                        }
                         
                         FileUtils.SupportedFileType.TEXT,
                         FileUtils.SupportedFileType.JSON,
@@ -1059,7 +1027,7 @@ class ChatViewModel(
                                 )
                             } else {
                                 Log.w("ChatViewModel", "Failed to extract text content from file")
-                                val errorMessage = "📄 **Could Not Read File**\n\nI wasn't able to read the content of **${attachmentFileInfo.name}**.\n\n---\n\n## 🎯 Possible Solutions:\n\n1. **Check file format** - Make sure it's a supported text file\n2. **Try a different file** - The file might be corrupted\n3. **Copy and paste** - You can copy the text content directly into the chat\n\n---\n\n💡 **Supported text formats:** TXT, MD, CSV, JSON, XML"
+                                val errorMessage = context.getString(R.string.chat_file_unreadable, attachmentFileInfo.name)
                                 repository.addMessage(chatId, errorMessage, isFromUser = false)
                                 _isLoading.value = false
                                 isGenerating = false
@@ -1087,14 +1055,13 @@ class ChatViewModel(
                                 FileUtils.SupportedFileType.POWERPOINT -> {
                                     FileUtils.extractTextContent(context, attachmentUri, attachmentFileInfo.type)
                                 }
-                                else -> null // For unsupported types (like images), don't extract text
                             }
                         }
                     }
                     
                 } catch (e: Exception) {
                     Log.e("ChatViewModel", "Failed to process attachment", e)
-                    val errorMessage = "📄 **File Processing Error**\n\nThere was an error processing your file:\n\n**Error:** ${e.message ?: "Unknown error"}\n\n---\n\n## 🎯 Try This:\n\n1. **Check the file** - Make sure it's not corrupted\n2. **Try a different format** - Convert to a supported format\n3. **Restart the app** - Sometimes this resolves temporary issues\n\n---\n\n💡 **Need help?** Try copying and pasting the content as text instead!"
+                    val errorMessage = context.getString(R.string.chat_file_error)
                     repository.addMessage(chatId, errorMessage, isFromUser = false)
                     _isLoading.value = false
                     isGenerating = false
@@ -1170,7 +1137,7 @@ class ChatViewModel(
                 
                 // Keep user message clean - just show that a file was attached
                 if (messageText.isEmpty()) {
-                    finalMessageContent = "📄 ${attachmentFileInfo?.name}"
+                    finalMessageContent = attachmentFileInfo?.name ?: ""
                 }
             } else if (fileTextContent != null) {
                 // For other file types, add a note about the attachment
@@ -1181,17 +1148,26 @@ class ChatViewModel(
                 }
                 
                 if (messageText.isEmpty()) {
-                    finalMessageContent = "📄 ${attachmentFileInfo?.name}"
+                    finalMessageContent = attachmentFileInfo?.name ?: ""
                 }
             } else if (messageText.isEmpty() && processedAttachmentUri != null) {
                 // For audio files, don't show filename or any text - just let the audio player handle it
                 if (attachmentFileInfo?.type == FileUtils.SupportedFileType.AUDIO) {
                     finalMessageContent = "" // Empty content, audio player will be shown via attachment
                     modelPromptContent = "" // Audio token will be added later in prompt building
+                } else if (attachmentFileInfo?.type == FileUtils.SupportedFileType.VIDEO) {
+                    finalMessageContent = "" // the video card shows it
+                    modelPromptContent = VIDEO_DEFAULT_QUESTION
                 } else {
-                    finalMessageContent = "📄 ${attachmentFileInfo?.name}"
+                    finalMessageContent = attachmentFileInfo?.name ?: ""
                     modelPromptContent = finalMessageContent
                 }
+            }
+
+            // Gemma on LiteRT-LM gets a video as separate images: say they are one video's frames in order, or it
+            // describes them as images (llama.cpp's video template marks them itself).
+            if (attachmentFileInfo?.type == FileUtils.SupportedFileType.VIDEO && currentModel?.modelFormat == "litertlm") {
+                modelPromptContent = "$VIDEO_FRAMES_NOTE\n\n$modelPromptContent"
             }
 
             if (!isRetryAfterContextReset) {
@@ -1215,13 +1191,15 @@ class ChatViewModel(
                 Log.d("ChatViewModel", "  File size formatted: ${FileUtils.formatFileSize(attachmentFileInfo.size)}")
             }
 
-            // The first message sets the title
-            if (_messages.value.size == 1) {
+            // The first message sets the title. Counted in the database: _messages is filled from it by a collector
+            // and may not hold the new message yet (a video-only first message then kept "New Chat").
+            if (!isRetryAfterContextReset && repository.getMessagesForChatSync(chatId).size == 1) {
                 val chatTitle = when {
                     messageText.isNotEmpty() -> messageText.take(50)
                     attachmentFileInfo?.type == FileUtils.SupportedFileType.AUDIO -> context.getString(R.string.audio_message)
                     attachmentFileInfo?.type == FileUtils.SupportedFileType.IMAGE -> context.getString(R.string.image_message)
-                    attachmentFileInfo != null -> "📄 ${attachmentFileInfo.name.take(30)}"
+                    attachmentFileInfo?.type == FileUtils.SupportedFileType.VIDEO -> context.getString(R.string.video_message)
+                    attachmentFileInfo != null -> attachmentFileInfo.name.take(30)
                     else -> context.getString(R.string.drawer_new_chat)
                 }
                 repository.updateChatTitle(chatId, chatTitle)
@@ -1352,7 +1330,7 @@ class ChatViewModel(
                                                             }
                                                             if (persisted.isNotEmpty()) {
                                                                 globalChunks = persisted.map { pc ->
-                                                                    ContextChunk(pc.content, pc.docId ?: "", pc.fileName, 1.0f, pc.chunkIndex)
+                                                                    ContextChunk(pc.content, pc.docId, pc.fileName, 1.0f, pc.chunkIndex)
                                                                 }
                                                             }
                                                         } catch (e: Exception) {
@@ -1640,13 +1618,18 @@ class ChatViewModel(
 
                     val promptWithModelSystem = applyPerModelSystemPrompt(finalPrompt, currentModel)
 
+                    // A video goes in as its model takes it (videoMedia): frames, soundtrack, or llama.cpp's video file.
+                    val video = if (processedAttachmentUri != null && attachmentFileInfo?.type == FileUtils.SupportedFileType.VIDEO)
+                        videoMedia(context, processedAttachmentUri, currentModel!!) else null
+
                     val responseStream = inferenceService.generateResponseStreamWithSession(
                         promptWithModelSystem,
                         currentModel!!, 
                         chatId, 
-                        images, 
-                        modelAudioData, // Pass audio data for Gemma-3n models
-                        webSearchEnabled
+                        video?.frames ?: images,
+                        video?.audio ?: modelAudioData, // Pass audio data for Gemma-3n models
+                        webSearchEnabled,
+                        imagePaths = video?.paths ?: emptyList(),
                     )
                     // Track precise generation window based on first and last streamed chunks
                                     var lastUpdateTime = 0L
@@ -1944,145 +1927,6 @@ class ChatViewModel(
         }
     }
 
-    /**
-     * Auto-regenerate flow used when the model produces no output.
-     * Creates a fresh session and resends only the latest user prompt, clearing prior history for this send.
-     * Also rejects prompts that exceed the applied context window using characters/4 estimation.
-     */
-    private suspend fun autoRegenerateAfterNoResponse(context: Context, chatId: String, placeholderId: String) {
-        // Ensure we have a model and latest user message
-        val model = currentModel ?: throw IllegalStateException("No current model for auto-regenerate")
-        val currentMessages = _messages.value
-        val lastUser = currentMessages.lastOrNull { it.isFromUser }
-            ?: throw IllegalStateException("No user message to regenerate")
-
-        // Prompt-length validation using applied context window (not model max): use chars/4 approximation
-        val promptText = lastUser.content.trim()
-        // Use applied/effective context window (honors overrideMaxTokens from inference service)
-        val effectiveMax = inferenceService.getEffectiveMaxTokens(model)
-        val estimatedPromptTokens = kotlin.math.ceil(promptText.length / 4.0).toInt().coerceAtLeast(1)
-        val outputReserve = (effectiveMax * 0.33).toInt().coerceAtLeast(128)
-        val threshold = (effectiveMax - outputReserve).coerceAtLeast(1)
-        if (estimatedPromptTokens >= threshold) {
-            // Replace placeholder with localized too-long message
-            repository.updateMessageContent(placeholderId, context.getString(R.string.prompt_too_long))
-            finalizeMessage(placeholderId, context.getString(R.string.prompt_too_long), 1L)
-            return
-        }
-
-        // Reset session and drop history
-        try {
-            inferenceService.resetChatSession(chatId)
-        } catch (_: Exception) { /* best effort */ }
-        lastSessionResetAt = System.currentTimeMillis()
-        dropHistoryOnce = true
-
-        // Build prompt with only the latest user message
-        val fullHistory = "user: ${promptText}\nassistant:"
-
-        // Mark UI as generating so stop button stays visible for the entire auto-regenerate flow
-        _isLoading.value = true
-        isGenerating = true
-        // Ensure model is loaded
-        withContext(Dispatchers.IO) { inferenceService.loadModel(model, _selectedBackend.value, _selectedNpuDeviceId.value) }
-
-        // Start a new generation streaming into the same placeholder with proper cancellation and TTS support
-        val webSearchEnabled = try { themePreferences.webSearchEnabled.first() } catch (_: Exception) { false }
-        val images = if (model.supportsVision && lastUser.attachmentPath != null && lastUser.attachmentType == "image") {
-            try {
-                val bmp = loadImageFromUri(context, Uri.parse(lastUser.attachmentPath))
-                if (bmp != null) listOf(bmp) else emptyList()
-            } catch (_: Exception) { emptyList() }
-        } else emptyList()
-
-        // Check if auto-readout is enabled before starting generation
-        val autoReadoutEnabled = try {
-            themePreferences.autoReadoutEnabled.first()
-        } catch (e: Exception) {
-            false
-        }
-
-        // Initialize TTS for streaming if auto-readout is enabled
-        if (autoReadoutEnabled) {
-            Log.d("ChatViewModel", "Auto-readout enabled for auto-regenerate, preparing TTS for streaming message: $placeholderId")
-            // Stop any previous TTS before starting new generation
-            ttsService.stop()
-            // Set language to app's current locale
-            val appLocale = com.llmhub.llmhub.utils.LocaleHelper.getCurrentLocale(context)
-            ttsService.setLanguage(appLocale)
-            // Set the current TTS message ID so the UI can show stop icon
-            _currentTtsMessageId.value = placeholderId
-        }
-
-        var totalContent = ""
-        var firstChunkAt = 0L
-        var lastChunkAt = 0L
-        var lastUpdateTime = 0L
-        val updateIntervalMs = 50L
-
-        // Create a new generation job that can be cancelled
-        generationJob = viewModelScope.launch {
-            try {
-                val promptWithModelSystem = applyPerModelSystemPrompt(fullHistory, model)
-                val responseStream = inferenceService.generateResponseStreamWithSession(
-                    promptWithModelSystem, model, chatId, images, null, webSearchEnabled
-                )
-
-                responseStream.collect { piece ->
-                    val nowTs = System.currentTimeMillis()
-                    if (piece.isNotEmpty() && firstChunkAt == 0L) firstChunkAt = nowTs
-                    lastChunkAt = nowTs
-                    totalContent += piece
-
-                    // Auto-readout: Stream text to TTS as it arrives
-                    if (autoReadoutEnabled && _currentTtsMessageId.value == placeholderId && piece.isNotEmpty()) {
-                        try {
-                            ttsService.addStreamingText(piece)
-                        } catch (e: Exception) {
-                            Log.w("ChatViewModel", "Failed to add text to TTS stream during auto-regenerate: ${e.message}")
-                        }
-                    }
-
-                    // Update UI
-                    val updated = _streamingContents.value.toMutableMap()
-                    updated[placeholderId] = totalContent
-                    _streamingContents.value = updated
-
-                    // Debounced database updates
-                    val currentTime = System.currentTimeMillis()
-                    if (currentTime - lastUpdateTime > updateIntervalMs) {
-                        repository.updateMessageContent(placeholderId, totalContent.trimEnd())
-                        lastUpdateTime = currentTime
-                    }
-                }
-
-                // Success - finalize the message with the exact fetched URLs.
-                totalContent = appendWebSearchSources(chatId, totalContent)
-                repository.updateMessageContent(placeholderId, totalContent.trimEnd())
-                val streamDurationMs = ((if (lastChunkAt > 0) lastChunkAt else System.currentTimeMillis()) - (if (firstChunkAt > 0) firstChunkAt else System.currentTimeMillis())).coerceAtLeast(1L)
-                finalizeMessage(placeholderId, totalContent, streamDurationMs)
-
-            } catch (e: Exception) {
-                Log.d("ChatViewModel", "Auto-regenerate exception: ${e.javaClass.simpleName}: ${e.message}")
-                
-                // Save partial content and finalize
-                withContext(kotlinx.coroutines.NonCancellable) {
-                    repository.updateMessageContent(placeholderId, totalContent.trimEnd())
-                    val streamDurationMs = ((if (lastChunkAt > 0) lastChunkAt else System.currentTimeMillis()) - (if (firstChunkAt > 0) firstChunkAt else System.currentTimeMillis())).coerceAtLeast(1L)
-                    finalizeMessage(placeholderId, totalContent, streamDurationMs)
-                }
-            } finally {
-                _isLoading.value = false
-                isGenerating = false
-                
-                // Clear streaming state
-                val updatedStreaming = _streamingContents.value.toMutableMap()
-                updatedStreaming.remove(placeholderId)
-                _streamingContents.value = updatedStreaming
-            }
-        }
-    }
-
     /** Appends links from the pages actually fetched; never lets the model invent source URLs. */
     private fun appendWebSearchSources(chatId: String, content: String): String {
         val results = WebSearchCitationStore.take(chatId)
@@ -2308,7 +2152,7 @@ class ChatViewModel(
             // Pre-load the model when switching
             try {
                 // Trigger model loading without generating content
-                inferenceService.loadModel(newModel, _selectedBackend.value, _selectedNpuDeviceId.value)
+                inferenceService.also { ModelPreferences.activeScope = null }.loadModel(newModel, _selectedBackend.value, _selectedNpuDeviceId.value)
                 // Sync the currently loaded model state
                 syncCurrentlyLoadedModel()
                 // Set the first-generation guard
@@ -2338,7 +2182,7 @@ class ChatViewModel(
                                 delay(300)
                                 inferenceService.onCleared()
                                 delay(300)
-                                withContext(Dispatchers.IO) { inferenceService.loadModel(newModel, _selectedBackend.value, _selectedNpuDeviceId.value) }
+                                withContext(Dispatchers.IO) { inferenceService.also { ModelPreferences.activeScope = null }.loadModel(newModel, _selectedBackend.value, _selectedNpuDeviceId.value) }
                                 Log.d("ChatViewModel", "Force recreated session after reset failure")
                             } catch (recreateException: Exception) {
                                 Log.w("ChatViewModel", "Force recreation also failed: ${recreateException.message}")
@@ -2361,7 +2205,7 @@ class ChatViewModel(
         }
     }
     
-    fun switchModelWithBackend(newModel: LLMModel, backend: LlmInference.Backend) {
+    fun switchModelWithBackend(newModel: LLMModel, backend: LlmBackend) {
         viewModelScope.launch {
             // Reset vision disabled flag for regular model switching
             isVisionDisabled = false
@@ -2404,7 +2248,7 @@ class ChatViewModel(
             // Pre-load the model when switching with specified backend
             try {
                 // Trigger model loading without generating content
-                inferenceService.loadModel(newModel, backend, _selectedNpuDeviceId.value)
+                inferenceService.also { ModelPreferences.activeScope = null }.loadModel(newModel, backend, _selectedNpuDeviceId.value)
                 // Sync the currently loaded model state
                 syncCurrentlyLoadedModel()
                 // Set the first-generation guard
@@ -2435,7 +2279,7 @@ class ChatViewModel(
                                 delay(300)
                                 inferenceService.onCleared()
                                 delay(300)
-                                inferenceService.loadModel(newModel, backend, _selectedNpuDeviceId.value)
+                                inferenceService.also { ModelPreferences.activeScope = null }.loadModel(newModel, backend, _selectedNpuDeviceId.value)
                                 Log.d("ChatViewModel", "Force recreated session after reset failure")
                             } catch (recreateException: Exception) {
                                 Log.w("ChatViewModel", "Force recreation also failed: ${recreateException.message}")
@@ -2506,12 +2350,16 @@ class ChatViewModel(
         return true
     }
 
-    fun switchModelWithBackend(newModel: LLMModel, backend: LlmInference.Backend, disableVision: Boolean) {
+    fun switchModelWithBackend(newModel: LLMModel, backend: LlmBackend, disableVision: Boolean) {
         // Call the new overloaded method with disableAudio = false for backward compatibility
         switchModelWithBackend(newModel, backend, disableVision, disableAudio = false)
     }
     
-    fun switchModelWithBackend(newModel: LLMModel, backend: LlmInference.Backend, disableVision: Boolean, disableAudio: Boolean) {
+    fun switchModelWithBackend(newModel: LLMModel, backend: LlmBackend, disableVision: Boolean, disableAudio: Boolean) {
+        // Loads run one at a time, and the newest Load wins: a load still waiting when a newer one is asked for is
+        // skipped, and one that finishes after it does not write its backend back into the selection (a CPU load
+        // still running when GPU was chosen set the chat back to CPU, so the GPU load ran on the CPU).
+        val request = ++switchRequest
         viewModelScope.launch {
             // Store the modality disabled states
             isVisionDisabled = disableVision
@@ -2537,6 +2385,11 @@ class ChatViewModel(
                 generationJob = null
             }
 
+            switchMutex.withLock {
+            if (request != switchRequest) {
+                Log.d("ChatViewModel", "Load of ${newModel.name} replaced by a newer one before it started")
+                return@withLock
+            }
             _isLoading.value = true
             _isLoadingModel.value = true
             isGenerating = true
@@ -2560,8 +2413,8 @@ class ChatViewModel(
             // Pre-load the model when switching with specified backend and modality settings
             try {
                 loadModelWithSavedConfig(newModel)
-                // Sync the currently loaded model state
-                syncCurrentlyLoadedModel()
+                // Sync the currently loaded model state, unless a newer Load is waiting (it loads next)
+                if (request == switchRequest) syncCurrentlyLoadedModel()
                 // Set the first-generation guard
                 firstGenerationSinceLoad = true
                 val loadedBackendLabel2 = if (inferenceService.isNpuBackendEnabled()) "NPU" else _selectedBackend.value?.name ?: "CPU"
@@ -2590,7 +2443,7 @@ class ChatViewModel(
                                 delay(300)
                                 inferenceService.onCleared()
                                 delay(300)
-                                inferenceService.loadModel(newModel, backend, disableVision, disableAudio, _selectedNpuDeviceId.value)
+                                inferenceService.also { ModelPreferences.activeScope = null }.loadModel(newModel, backend, disableVision, disableAudio, _selectedNpuDeviceId.value)
                                 Log.d("ChatViewModel", "Force recreated session after reset failure")
                             } catch (recreateException: Exception) {
                                 Log.w("ChatViewModel", "Force recreation also failed: ${recreateException.message}")
@@ -2610,11 +2463,8 @@ class ChatViewModel(
             _isLoadingModel.value = false
             _isLoading.value = false
             isGenerating = false
+            }
         }
-    }
-    
-    fun isGemmaModel(model: LLMModel): Boolean {
-        return model.name.contains("Gemma", ignoreCase = true)
     }
 
     fun unloadModel() {
@@ -2664,30 +2514,6 @@ class ChatViewModel(
         }
     }
 
-    /**
-     * Unloads the model from the inference engine only, without clearing the selected model.
-     * Used when leaving the chat screen so memory is freed but the user's model selection is kept.
-     * When the user returns and sends a message, the model will be loaded again.
-     */
-    fun unloadModelFromInferenceOnly() {
-        viewModelScope.launch {
-            try {
-                generationJob?.let { job ->
-                    job.cancel()
-                    try {
-                        job.join()
-                    } catch (_: CancellationException) { }
-                    generationJob = null
-                }
-                inferenceService.unloadModel()
-                _currentlyLoadedModel.value = null
-                Log.d("ChatViewModel", "Model unloaded from inference (selection kept)")
-            } catch (e: Exception) {
-                Log.w("ChatViewModel", "Failed to unload model from inference: ${e.message}")
-            }
-        }
-    }
-
     override fun onCleared() {
         viewModelScope.launch {
             // Clean up RAG and TTS only. Do NOT call inferenceService.onCleared() here:
@@ -2700,20 +2526,6 @@ class ChatViewModel(
         super.onCleared()
     }
     
-    fun closeCurrentChatSession() {
-        currentChatId?.let { chatId ->
-            viewModelScope.launch {
-                try {
-                    // Reset the session instead of closing it
-                    inferenceService.resetChatSession(chatId)
-                    Log.d("ChatViewModel", "Reset session for chat $chatId")
-                } catch (e: Exception) {
-                    Log.w("ChatViewModel", "Error resetting chat session: ${e.message}")
-                }
-            }
-        }
-    }
-    
     fun currentModelSupportsVision(): Boolean {
         val currentModel = inferenceService.getCurrentlyLoadedModel()
         return currentModel?.let { model ->
@@ -2723,11 +2535,29 @@ class ChatViewModel(
         } == true
     }
     
+    /** The loaded model takes a video in AI Chat (see LLMModel.takesVideo), with its vision on. */
+    fun currentModelSupportsVideo(): Boolean =
+        currentModelSupportsVision() && inferenceService.getCurrentlyLoadedModel()?.takesVideo() == true
+
     fun currentModelSupportsAudio(): Boolean {
         val currentModel = inferenceService.getCurrentlyLoadedModel()
-        return currentModel?.supportsAudio == true && !isAudioDisabled
+        return currentModel?.let { model ->
+            model.supportsAudio &&
+                !isAudioDisabled &&
+                // The same projector check as vision: LFM3 Audio / Omni hear through their projector.
+                (!model.requiresExternalVisionProjector() || model.hasDownloadedVisionProjector(context))
+        } == true
     }
     
+    /**
+     * The longest recording the loaded model takes in one message: Gemma about 30 s of audio; LFM3 Audio / Omni what
+     * their context holds (about 12.5 positions a second, leaving 1K for the chat and the reply), at most 10 minutes.
+     */
+    fun modelAudioLimitMs(): Long {
+        val model = inferenceService.getCurrentlyLoadedModel()
+        return if (model?.isLfm3Speech() == true) lfm3AudioLimitMs(inferenceService.getLoadedContextSize()) else 29_500L
+    }
+
     fun isGpuBackendEnabled(): Boolean {
         return inferenceService.isGpuBackendEnabled()
     }
@@ -2785,6 +2615,9 @@ class ChatViewModel(
         }
     }
 
+    private suspend fun videoMedia(context: Context, uri: Uri, model: LLMModel): VideoSampler.ModelVideo =
+        VideoSampler.forModel(context, uri, model, hearSound = !isAudioDisabled)
+
     private fun determineAttachmentType(uri: Uri?): String? {
         if (uri == null) return null
         val uriString = uri.toString().lowercase()
@@ -2792,6 +2625,7 @@ class ChatViewModel(
             uriString.contains("image") || uriString.endsWith(".jpg") ||
             uriString.endsWith(".jpeg") || uriString.endsWith(".png") ||
             uriString.endsWith(".gif") || uriString.endsWith(".webp") -> "IMAGE"
+            listOf(".mp4", ".mov", ".m4v", ".3gp", ".webm", ".mkv").any { uriString.endsWith(it) } -> "VIDEO"
             uriString.endsWith(".pdf") -> "PDF"
             uriString.endsWith(".doc") || uriString.endsWith(".docx") -> "WORD"
             uriString.endsWith(".xls") || uriString.endsWith(".xlsx") -> "EXCEL"
@@ -3361,11 +3195,6 @@ class ChatViewModel(
         }
     }
 
-    fun setCurrentModel(model: LLMModel) {
-        currentModel = model
-        savedStateHandle[KEY_CURRENT_MODEL_NAME] = model.name
-    }
-
     fun clearMessagesForChat(chatId: String) {
         viewModelScope.launch {
             repository.clearMessagesForChat(chatId)
@@ -3373,24 +3202,6 @@ class ChatViewModel(
             if (chatId == currentChatId) {
                 _messages.value = emptyList()
             }
-        }
-    }
-
-    fun clearAllChats() {
-        viewModelScope.launch {
-            repository.deleteAllChats()
-            // Clear all RAG documents across all chats
-            try {
-                // Since we don't have a clearAll method, we'd need to track chatIds
-                // For now, just cleanup and reinitialize RAG service
-                ragServiceManager.cleanup()
-                ragServiceManager.initializeAsync()
-            } catch (e: Exception) {
-                Log.w("ChatViewModel", "Failed to clear RAG documents: ${e.message}")
-            }
-            _messages.value = emptyList()
-            _currentChat.value = null
-            currentChatId = null
         }
     }
 
@@ -3441,7 +3252,7 @@ class ChatViewModel(
                 
                 // If there is a newer user message (typed after this assistant reply), regenerate for the latest user turn
                 val latestUser = currentMessages.lastOrNull { it.isFromUser }
-                if (latestUser != null && userMessage != null && latestUser.timestamp > userMessage.timestamp) {
+                if (latestUser != null && latestUser.timestamp > userMessage.timestamp) {
                     Log.d("ChatViewModel", "Regenerate targets newer user turn; switching from ${userMessage.id} -> ${latestUser.id}")
                     userMessage = latestUser
                 }
@@ -3527,6 +3338,7 @@ class ChatViewModel(
                                 emptyList()
                             }
                         }
+                        "VIDEO", "video" -> emptyList() // regenVideo below
                         else -> {
                             // For documents and other attachments with vision models
                             Log.d("ChatViewModel", "Vision model regenerating with document attachment: ${userMessage.attachmentType}")
@@ -3550,11 +3362,17 @@ class ChatViewModel(
                     var lastChunkAt = 0L
                     
                     try {
-                        // Build the full history including the user message at the end
+                        // Build the full history including the user message at the end. A video goes in with its
+                        // question (or the default one) and, for LiteRT-LM, the note that its images are frames.
+                        val isVideo = userMessage.attachmentType.equals("VIDEO", ignoreCase = true)
+                        val userText = if (!isVideo) userMessage.content else {
+                            val question = userMessage.content.ifBlank { VIDEO_DEFAULT_QUESTION }
+                            if (currentModel?.modelFormat == "litertlm") "$VIDEO_FRAMES_NOTE\n\n$question" else question
+                        }
                         val fullHistory = if (history.isNotEmpty()) {
-                            "$history\n\nuser: ${userMessage.content}\nassistant:"
+                            "$history\n\nuser: $userText\nassistant:"
                         } else {
-                            "user: ${userMessage.content}\nassistant:"
+                            "user: $userText\nassistant:"
                         }
                         
                         Log.d("ChatViewModel", "Regeneration prompt for chat $chatId: '${fullHistory.take(100)}${if (fullHistory.length > 100) "..." else ""}'")
@@ -3568,13 +3386,16 @@ class ChatViewModel(
                         val webSearchEnabled = runBlocking { themePreferences.webSearchEnabled.first() }
                         
                         val promptWithModelSystem = applyPerModelSystemPrompt(fullHistory, currentModel)
+                        val regenVideo = if (userMessage.attachmentPath != null && userMessage.attachmentType.equals("VIDEO", ignoreCase = true) &&
+                            currentModel!!.takesVideo()) videoMedia(context, Uri.parse(userMessage.attachmentPath), currentModel!!) else null
                         val responseStream = inferenceService.generateResponseStreamWithSession(
                             promptWithModelSystem, 
                             currentModel!!, 
                             chatId, 
-                            images,
-                            null, // No audio for regeneration - only used for new messages
-                            webSearchEnabled
+                            regenVideo?.frames ?: images,
+                            regenVideo?.audio, // No recorded audio for regeneration; a video's soundtrack goes in again
+                            webSearchEnabled,
+                            imagePaths = regenVideo?.paths ?: emptyList(),
                         )
                         
                         var lastUpdateTime = 0L

@@ -18,11 +18,12 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.google.ai.edge.litertlm.ToolProvider
 import com.google.ai.edge.litertlm.tool
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import com.llmhub.llmhub.R
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.ModelData
 import com.llmhub.llmhub.data.localFileName
+import com.llmhub.llmhub.data.effectiveContextWindow
 import com.llmhub.llmhub.utils.LocaleHelper
 import com.llmhub.llmhub.websearch.DuckDuckGoSearchService
 import com.llmhub.llmhub.websearch.SearchIntentDetector
@@ -110,10 +111,22 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
         fun supportsMtpSwitch(context: Context, model: LLMModel?): Boolean {
             if (model?.modelFormat != "litertlm") return false
             val local = File(File(context.filesDir, "models"), model.localFileName())
-            if (local.isFile) return fileHasMtpDrafter(local)
+            if (local.isFile) {
+                return com.llmhub.llmhub.data.GgufLayerLimits.cachedFileValue(context, local, "mtp") {
+                    if (fileHasMtpDrafter(local)) 1 else 0
+                } == 1
+            }
             // A file imported from the phone is copied into the app only on its first load: read the picked file itself.
             if (model.source == "Custom" && model.url.startsWith("content://")) return uriHasMtpDrafter(context, Uri.parse(model.url))
             return false
+        }
+
+        /** [supportsMtpSwitch] from the cache only: null when the model's file has not been checked yet. */
+        fun cachedMtpSwitch(context: Context, model: LLMModel?): Boolean? {
+            if (model?.modelFormat != "litertlm") return false
+            val local = File(File(context.filesDir, "models"), model.localFileName())
+            if (!local.isFile) return if (model.source == "Custom" && model.url.startsWith("content://")) null else false
+            return com.llmhub.llmhub.data.GgufLayerLimits.peekFileValue(context, local, "mtp")?.let { it == 1 }
         }
 
         /** [fileHasMtpDrafter] for a picked document, read through its open file descriptor (no copy). */
@@ -124,6 +137,105 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
             } ?: false
         }.onFailure { Log.w(TAG, "Could not read model info of $uri", it) }.getOrDefault(false)
 
+        /** The context size a .litertlm file was built for, read from its header; null when the file does not say. */
+        @OptIn(ExperimentalApi::class)
+        fun fileMaxContextTokens(path: String): Int? = runCatching {
+            ModelInfo.from(path).use { it.maxContextTokens() }
+        }.onFailure { Log.w(TAG, "Could not read the context size of $path", it) }.getOrNull()?.takeIf { it > 0 }
+
+        /** What a .litertlm says about itself: image and audio input, an MTP drafter, and its context size. */
+        data class FileInfo(
+            val vision: Boolean, val audio: Boolean, val mtp: Boolean, val contextTokens: Int?,
+            /** The file's metadata says the model thinks; null when unknown (header-only read). */
+            val thinking: Boolean? = null,
+        )
+
+        /**
+         * Reads [FileInfo] from a .litertlm in the app's storage (LiteRT-LM cannot open a picked document in place).
+         * Header metadata only; nothing is loaded.
+         */
+        @OptIn(ExperimentalApi::class)
+        fun readFileInfo(path: String): FileInfo? = runCatching {
+            ModelInfo.from(path).use { info ->
+                val inputs = info.inputModalities()
+                FileInfo(
+                    vision = inputs.vision,
+                    audio = inputs.audio,
+                    mtp = (info as? ModelInfo.Llm)?.hasSpeculativeDecodingSupport() == true,
+                    contextTokens = info.maxContextTokens().takeIf { it > 0 },
+                    thinking = (info as? ModelInfo.Llm)?.supportsThinking() == true || templateHasThinkingSwitch(readStart(path)),
+                )
+            }
+        }.onFailure { Log.w(TAG, "Could not read model info of $path", it) }.getOrNull()
+
+        /** The first 256 KB of a file: a .litertlm's header and its metadata (chat template) sit there. */
+        private fun readStart(path: String): ByteArray = java.io.RandomAccessFile(path, "r").use { file ->
+            ByteArray(minOf(file.length(), 262_144L).toInt()).also { file.readFully(it) }
+        }
+
+        /**
+         * The chat template switches thinking with enable_thinking (Gemma 4, LFM3): the switch LiteRT-LM's
+         * ThinkingConfig sets, so turning thinking off stops the model thinking. Files that do not set LiteRT-LM's
+         * own thinking flag are still recognised this way.
+         */
+        private fun templateHasThinkingSwitch(start: ByteArray): Boolean =
+            String(start, Charsets.ISO_8859_1).contains("enable_thinking")
+
+        /**
+         * Image, audio, MTP and thinking support of a remote .litertlm (a Hugging Face import), read from its first
+         * 256 KB (header and chat template) with one range request, before anything is downloaded. The header names each section's model type
+         * (tf_lite_vision_encoder, tf_lite_audio_encoder_hw, tf_lite_mtp_drafter, ...). The context size needs the
+         * whole file, so it is read once the download finishes ([readFileInfo]).
+         */
+        fun readRemoteHeaderInfo(url: String): FileInfo? = runCatching {
+            val connection = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                setRequestProperty("Range", "bytes=0-262143")
+                connectTimeout = 15_000
+                readTimeout = 15_000
+                instanceFollowRedirects = true
+            }
+            val bytes = try {
+                connection.inputStream.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (out.size() < 262_144) {
+                        val n = input.read(buffer, 0, minOf(buffer.size, 262_144 - out.size()))
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                    out.toByteArray()
+                }
+            } finally {
+                connection.disconnect()
+            }
+            headerInfo(bytes)
+        }.onFailure { Log.w(TAG, "Could not read the .litertlm header of $url", it) }.getOrNull()
+
+        /** Parses the section model types out of the first bytes of a .litertlm ("LITERTLM", header end at byte 24). */
+        internal fun headerInfo(bytes: ByteArray): FileInfo? {
+            if (bytes.size < 32 || String(bytes, 0, 8, Charsets.US_ASCII) != "LITERTLM") return null
+            val end = java.nio.ByteBuffer.wrap(bytes, 24, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN).long
+            if (end <= 32 || end > bytes.size) return null
+            val header = String(bytes, 32, (end - 32).toInt(), Charsets.ISO_8859_1).lowercase()
+            return FileInfo(
+                vision = "vision_encoder" in header,
+                audio = "audio_encoder" in header,
+                mtp = "mtp_drafter" in header,
+                contextTokens = null,
+                thinking = templateHasThinkingSwitch(bytes),
+            )
+        }
+
+        /** Copies an imported model's chosen [FileInfo] values onto it; the user no longer sets them by hand. */
+        fun withFileInfo(model: LLMModel, info: FileInfo?): LLMModel = if (info == null) model else model.copy(
+            supportsVision = info.vision,
+            supportsAudio = info.audio,
+            supportsMtp = info.mtp,
+            contextWindowSize = info.contextTokens ?: model.contextWindowSize,
+            category = if (info.vision || info.audio) "multimodal" else "text",
+            supportsThinking = info.thinking ?: model.supportsThinking,
+        )
+
         private const val TAG = "LiteRtLmInference"
         private const val DEFAULT_TOP_K = 40
         private const val DEFAULT_TOP_P = 0.95f
@@ -132,9 +244,6 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
         /** Sentinel markers used by ChatComponents.kt to render expandable thinking panel. */
         const val SENTINEL_THINK = "\u200B\u200BTHINK\u200B\u200B"
         const val SENTINEL_ENDTHINK = "\u200B\u200BENDTHINK\u200B\u200B"
-
-        @JvmStatic
-        fun getMaxTokensForModelStatic(model: LLMModel): Int = model.contextWindowSize
 
         /**
          * LiteRT-LM rejects a prompt longer than the engine's maxNumTokens with a LiteRtLmJniException
@@ -155,12 +264,12 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
      * TODO: Remove CPU-only workaround once litertlm-android 0.10.1 is on Maven and
      *  the OpenCL sampler GPU decode crash is fixed. Then restore the commented block.
      */
-    private fun mapBackend(preferredBackend: LlmInference.Backend?, supportsGpu: Boolean): Backend {
+    private fun mapBackend(preferredBackend: LlmBackend?, gpuOffered: Boolean): Backend {
         return when (preferredBackend) {
-            LlmInference.Backend.GPU -> Backend.GPU()
-            LlmInference.Backend.CPU -> Backend.CPU()
-            null -> if (supportsGpu) Backend.GPU() else Backend.CPU()
-            else -> Backend.CPU()
+            // A GPU choice saved before the GPU stopped being offered for this model on this phone runs on the CPU.
+            LlmBackend.GPU -> if (gpuOffered) Backend.GPU() else Backend.CPU()
+            LlmBackend.CPU -> Backend.CPU()
+            null -> Backend.CPU() // no backend passed: the CPU, the default for .litertlm (Gemma-4 12B is forced to the GPU by the caller)
         }
     }
 
@@ -175,13 +284,13 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
 
     override suspend fun loadModel(
         model: LLMModel,
-        preferredBackend: LlmInference.Backend?,
+        preferredBackend: LlmBackend?,
         deviceId: String?
     ): Boolean = loadModel(model, preferredBackend, disableVision = false, disableAudio = false, deviceId = deviceId)
 
     override suspend fun loadModel(
         model: LLMModel,
-        preferredBackend: LlmInference.Backend?,
+        preferredBackend: LlmBackend?,
         disableVision: Boolean,
         disableAudio: Boolean,
         deviceId: String?
@@ -234,7 +343,7 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
     @OptIn(ExperimentalApi::class)
     private suspend fun ensureEngineLoaded(
         model: LLMModel,
-        preferredBackend: LlmInference.Backend? = null,
+        preferredBackend: LlmBackend? = null,
         disableVision: Boolean = false,
         disableAudio: Boolean = false
     ) {
@@ -250,7 +359,7 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
             val isGemma4_12B = isGemma4_12B(model)
 
             // Gemma-4 12B is too slow on the CPU, so it always runs on the GPU (as on iOS).
-            val backend = if (isGemma4_12B) Backend.GPU() else mapBackend(preferredBackend, model.supportsGpu)
+            val backend = if (isGemma4_12B) Backend.GPU() else mapBackend(preferredBackend, com.llmhub.llmhub.data.DeviceInfo.offersGpu(model))
             currentBackendIsGpu = backend is Backend.GPU
 
             // Multi-Token Prediction (MTP) via speculative decoding when running on the GPU; LiteRT-LM uses it only when
@@ -271,14 +380,19 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
                 modelPath = modelFile.absolutePath,
                 backend = backend,
                 // Gemma-4 12B's vision encoder runs on the CPU, as on iOS, which leaves the GPU's memory to the 12B
-                // decoder; the other models' encoders share their main backend.
-                visionBackend = if (model.supportsVision && !disableVision) (if (isGemma4_12B) Backend.CPU() else backend) else null,
+                // decoder. Gemma-3n's files (Google's litert-lm builds) only accept a GPU vision encoder ("Model requires
+                // one of [gpu]"), whatever the main backend. The other models' encoders share their main backend.
+                visionBackend = if (model.supportsVision && !disableVision) when {
+                    isGemma4_12B -> Backend.CPU()
+                    isGemma3n(model) -> Backend.GPU()
+                    else -> backend
+                } else null,
                 audioBackend = if (model.supportsAudio && !disableAudio) Backend.CPU() else null,
-                maxNumTokens = overrideContextWindow?.coerceIn(1, model.contextWindowSize),
+                maxNumTokens = overrideContextWindow?.coerceIn(1, model.effectiveContextWindow(applicationContext)),
                 cacheDir = applicationContext.cacheDir.path
             )
 
-            Log.d(TAG, "Initializing engine for ${model.name} | backend=$backend | vision=${model.supportsVision && !disableVision} | audio=${model.supportsAudio && !disableAudio}")
+            Log.d(TAG, "Initializing engine for ${model.name} | backend=$backend | vision=${engineConfig.visionBackend} | audio=${engineConfig.audioBackend}")
 
             loadedContextSize = engineConfig.maxNumTokens
             val newEngine = Engine(engineConfig)
@@ -360,7 +474,11 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
         val eng = engine ?: return
         liveConversations.forEach { runCatching { it.cancelProcess() } }
         withTimeoutOrNull(10_000) { while (liveConversations.isNotEmpty()) delay(50) }
-        try { eng.close() } catch (e: Exception) { Log.w(TAG, "Error closing engine: ${e.message}") }
+        // Off the main thread: freeing the engine can take seconds (ANR in nativeDeleteEngine, 4.8.0). Still inside
+        // [engineMutex], so nothing loads or uses an engine until this returns.
+        withContext(Dispatchers.IO) {
+            try { eng.close() } catch (e: Exception) { Log.w(TAG, "Error closing engine: ${e.message}") }
+        }
         engine = null
     }
 
@@ -394,9 +512,9 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
 
     override fun getCurrentlyLoadedModel(): LLMModel? = currentModel
 
-    override fun getCurrentlyLoadedBackend(): LlmInference.Backend? {
+    override fun getCurrentlyLoadedBackend(): LlmBackend? {
         if (currentModel == null) return null
-        return if (currentBackendIsGpu) LlmInference.Backend.GPU else LlmInference.Backend.CPU
+        return if (currentBackendIsGpu) LlmBackend.GPU else LlmBackend.CPU
     }
 
     override fun isVisionCurrentlyDisabled(): Boolean = isVisionDisabled
@@ -444,7 +562,7 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
 
     /** The model's MTP switch from its saved settings (Chat, Writing Aid, Translator and every other feature share it). */
     private suspend fun mtpSetting(model: LLMModel): Boolean =
-        runCatching { com.llmhub.llmhub.data.ModelPreferences(applicationContext).getModelConfig(model.name)?.mtpEnabled }
+        runCatching { com.llmhub.llmhub.data.ModelPreferences.active(applicationContext).getModelConfig(model.name)?.mtpEnabled }
             .getOrNull() ?: ModelData.defaultMtpEnabled(model)
 
     /** True when the loaded engine was built with a different MTP setting than the model's saved one. */
@@ -453,6 +571,8 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
 
     private fun isGemma4Model(): Boolean =
         currentModel?.name?.contains("Gemma-4", ignoreCase = true) == true
+
+    private fun isGemma3n(model: LLMModel): Boolean = model.name.contains("Gemma-3n", ignoreCase = true)
 
     private fun isGemma4_12B(model: LLMModel?): Boolean =
         model?.name?.contains("Gemma-4 12B", ignoreCase = true) == true || model?.name?.contains("Gemma 4 12B", ignoreCase = true) == true
@@ -469,8 +589,16 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
      */
     private fun thinkingEnabled() = overrideEnableThinking || (isGemma4_12B(currentModel) && agentTools != null)
 
-    private fun thinkingConfig(): ThinkingConfig? =
-        if (thinkingEnabled() && isGemma4_12B(currentModel)) ThinkingConfig(enableThinking = true) else null
+    private fun thinkingConfig(): ThinkingConfig? = when {
+        thinkingEnabled() && isGemma4_12B(currentModel) -> ThinkingConfig(enableThinking = true)
+        // An imported .litertlm whose metadata says it thinks: the model's own switch, so off really stops thinking.
+        isImportedThinkingModel(currentModel) -> ThinkingConfig(enableThinking = thinkingEnabled())
+        else -> null
+    }
+
+    /** An imported (Custom) .litertlm whose file says it thinks (read on import from LiteRT-LM's ModelInfo). */
+    private fun isImportedThinkingModel(model: LLMModel?): Boolean =
+        model != null && model.source == "Custom" && model.modelFormat == "litertlm" && model.supportsThinking
 
     /** A chat transcript split for LiteRT-LM: system text, earlier turns, and the newest user message. */
     private class Transcript(val system: String?, val history: List<Message>, val current: String)
@@ -614,8 +742,14 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
             // iOS) except Phi-4 and the Gemma-3 1B NPU builds: sent that way Phi-4 continued the transcript with an
             // invented "user:" turn instead of ending its reply, and Gemma-3 1B ignored the earlier turns, so their
             // earlier turns go to LiteRT-LM as history for the file's own template.
-            val splitsHistory = model.name.contains("Phi-4", ignoreCase = true) ||
-                (ModelData.isLiteRtLmNpuChatModel(model) && model.name.contains("Gemma-3 1B", ignoreCase = true))
+            // Aion 1.0 Instruct likewise answered only the newest question when the earlier turns came inside one
+            // message (it "forgot" the chat), so it gets them as history too.
+            // VibeVoice likewise: with the user's audio attached, Gemma-4 answered the audio and ignored the earlier
+            // turns written above it, so a voice chat (its chat ids start with "vibevoice-") gets them as history.
+            val splitsHistory = chatId.startsWith("vibevoice-") ||
+                model.name.contains("Phi-4", ignoreCase = true) ||
+                model.name.contains("Aion", ignoreCase = true) ||
+                model.name.contains("Gemma-3 1B", ignoreCase = true) // NPU builds and the LiteRT-LM INT4 4k (same template)
             val transcript = if (splitsHistory) splitTranscript(enhancedPrompt)
                 else Transcript(null, emptyList(), enhancedPrompt)
 
@@ -658,7 +792,8 @@ class LiteRtLmInferenceService(private val applicationContext: Context) : Infere
             val contents = Contents.of(*contentParts.toTypedArray<Content>())
 
             val localAgentTools = agentTools
-            val useThinking = isGemma4Model() && thinkingEnabled()
+            // An imported thinking model's thought channel is always shown, even with thinking off (never hidden).
+            val useThinking = (isGemma4Model() && thinkingEnabled()) || isImportedThinkingModel(currentModel)
             @OptIn(ExperimentalApi::class)
             if (localAgentTools != null) {
                 // Gemma-4 agent mode: enable constrained decoding for reliable function-call

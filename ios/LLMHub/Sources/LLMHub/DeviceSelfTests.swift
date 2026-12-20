@@ -1,4 +1,5 @@
 #if DEBUG
+import AVFoundation
 import CryptoKit
 import Foundation
 import LlamaCppRuntime
@@ -42,8 +43,14 @@ enum DeviceSelfTests {
                             try? fm.removeItem(atPath: (NSTemporaryDirectory() as NSString).appendingPathComponent(name))
                         }
                     case "aion-catalog": failures += try await checkAionCatalogLiteRT()
+                    case "whisper": failures += try await checkWhisper()
+                    case "scopes": failures += try await checkSettingsScopes()
                     case "flash-moe": failures += try await checkFlashStreamingMoe()
                     case "flash-moe-gpu": failures += try await checkFlashStreamingGpuPrefill()
+                    case "lfm3-audio-voice": failures += try await checkLfm3Speech(omni: false)
+                    case "lfm3-omni-voice": failures += try await checkLfm3Speech(omni: true)
+                    case "chat-video": failures += try await checkChatVideo()
+                    case "chat-video-long": failures += try await checkChatVideo(long: true)
                     case "inkling": failures += try await checkInkling()
                     case "inkling-clean": removeInklingTestModel()
                     default: failures.append("Unknown self-test \(check)")
@@ -77,7 +84,7 @@ enum DeviceSelfTests {
     /// [download] is set, which downloads SSD-1B and SD3.5 Medium (about 11.5 GB).
     static func checkImportedClipGAndT5(download: Bool) async throws -> [String] {
         var failures = [String]()
-        let models = ModelZoo.persistentModelsDirectory()
+        let models = ModelStorage.root
         let store = ImageExtrasStore.shared
         let backend = StableDiffusionBackend.shared
         let original = store.options
@@ -309,6 +316,66 @@ enum DeviceSelfTests {
         return failures
     }
 
+    // MARK: - AI Chat video
+
+    /// AI Chat's video input through LLMBackend.generate, as the chat sends it (the question as typed, the video as the
+    /// attachment), for the video models already downloaded here (LFM3 Omni GGUF, Gemma 4 / 3n LiteRT-LM); nothing is
+    /// downloaded. Documents/chat_test_video.mp4: 8 s, a red circle for 4 s then a blue square, "The secret word is
+    /// banana." spoken from 1 s.
+    /// `long`: chat_test_video_long.mp4 (25 s: the circle for 12 s, then the square), so the chat's 20 s cap applies,
+    /// for the GGUF video models here (LFM3 VL and LFM3 Omni).
+    static func checkChatVideo(long: Bool = false) async throws -> [String] {
+        let name = long ? "chat_test_video_long.mp4" : "chat_test_video.mp4"
+        let video = documents.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: video.path) else { return ["No \(name) in Documents"] }
+        let llm = LLMBackend.shared
+        let models = ModelData.models.filter { model in
+            !model.isDependencyOnly && model.takesVideo && llm.isModelAvailableLocally(model) && (long
+                ? (model.name == "LFM3 Omni 2B (Q4_0)" || model.name == "LFM3 VL 2B (Q4_0)")
+                : (model.name == "LFM3 Omni 2B (Q4_0)" || model.modelFormat == .litertlm))
+        }
+        log("CHAT_VIDEO: models \(models.map(\.name))")
+        if models.isEmpty { return ["No downloaded video model"] }
+        var failures = [String]()
+        for model in models {
+            llm.settingsScope = nil
+            llm.contextWindow = 8192
+            llm.maxTokens = 8192
+            llm.enableVision = true
+            llm.enableAudio = true
+            llm.enableThinking = false
+            let loadStart = Date()
+            do {
+                try await llm.loadModel(model)
+            } catch {
+                failures.append("\(model.name): load failed \(error.localizedDescription)")
+                continue
+            }
+            log("CHAT_VIDEO: \(model.name) loaded in \(Int(Date().timeIntervalSince(loadStart) * 1000)) ms")
+            let question = "What shapes and colors appear in this video, in order? What secret word is spoken?"
+            let started = Date()
+            var reply = ""
+            var firstToken: Double = -1
+            do {
+                try await llm.generate(prompt: question, imageURL: video, maxTokensOverride: 160) { text, _, _ in
+                    if firstToken < 0 && !text.isEmpty { firstToken = Date().timeIntervalSince(started) }
+                    reply = text
+                }
+            } catch {
+                failures.append("\(model.name): \(error.localizedDescription)")
+            }
+            let clean = reply.replacingOccurrences(of: "\n", with: " ")
+            log(String(format: "CHAT_VIDEO: %@ first token %.1f s, total %.1f s, footprint %d MB, reply: %@",
+                       model.name, firstToken, Date().timeIntervalSince(started), footprintMB(), String(clean.prefix(400))))
+            for word in ["red", "blue"] where !reply.localizedCaseInsensitiveContains(word) {
+                failures.append("\(model.name) did not mention \(word)")
+            }
+            if !reply.localizedCaseInsensitiveContains("banana") { failures.append("\(model.name) did not hear the secret word") }
+            llm.unloadModel()
+        }
+        return failures
+    }
+
     // MARK: - Gemma 4 (LiteRT-LM)
 
     private static let gemma4URL = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/a4a831c060880f3733135ad22f10e0e9f758f45d/gemma-4-E2B-it.litertlm"
@@ -331,7 +398,7 @@ enum DeviceSelfTests {
             var speed = 0.0
             try await backend.generateStream(
                 prompt: "What is the capital of France? Answer in one word.", imageURL: nil, audioURL: nil, systemPrompt: nil,
-                temperature: 0, topK: 1, topP: 1, maxTokens: 1024, useThinking: thinking, enableAgentTools: false
+                temperature: 0, topK: 1, topP: 1, useThinking: thinking, enableAgentTools: false
             ) { text, _, tokensPerSecond in reply = text; speed = tokensPerSecond }
             log("GEMMA4_TEST: thinking=\(thinking) tok/s=\(Int(speed)) reply=\(reply.suffix(200))")
             if !reply.localizedCaseInsensitiveContains("Paris") { failures.append("Gemma 4 thinking=\(thinking): \(reply.suffix(200))") }
@@ -340,7 +407,152 @@ enum DeviceSelfTests {
         return failures
     }
 
-    // MARK: - Aion (llama.cpp b12631 with llmhub-aion.patch)
+    // MARK: - Whisper (whisper.cpp)
+
+    /// Speaks a sentence with the system synthesizer into a file and transcribes it with the downloaded Whisper model
+    /// through the app's Whisper backend, as the Transcriber loads it. Checks the words come back.
+    static func checkWhisper() async throws -> [String] {
+        guard let model = ModelData.allModels().first(where: { $0.isWhisperModel && ModelData.isModelFullyAvailableLocally($0) }) else {
+            return ["Download a Whisper model in the app first"]
+        }
+        let modelDir = try SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: .llamaCpp)
+        let fileName = URL(string: model.url)?.lastPathComponent ?? "ggml-model.bin"
+        let started = Date()
+        try await WhisperBackend.shared.load(modelPath: modelDir.appendingPathComponent(fileName).path, modelName: model.name)
+        log("WHISPER: \(model.name) loaded in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        defer { WhisperBackend.shared.unload() }
+
+        let sentence = "The quick brown fox jumps over the lazy dog near the river bank."
+        let audio = FileManager.default.temporaryDirectory.appendingPathComponent("llmhub-whisper-test.caf")
+        try? FileManager.default.removeItem(at: audio)
+        defer { try? FileManager.default.removeItem(at: audio) }
+        try await synthesize(sentence, to: audio)
+
+        let t0 = Date()
+        let text = try await WhisperBackend.shared.transcribeFile(url: audio)
+        log("WHISPER: \(String(format: "%.1f", Date().timeIntervalSince(t0))) s text=\(text.prefix(200))")
+        let words = ["quick", "brown", "fox", "lazy", "dog"]
+        let missing = words.filter { !text.localizedCaseInsensitiveContains($0) }
+        return missing.count <= 1 ? [] : ["Whisper transcript missing \(missing): \(text.prefix(200))"]
+    }
+
+    private static func synthesize(_ text: String, to url: URL) async throws {
+        let synthesizer = AVSpeechSynthesizer()
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        var file: AVAudioFile?
+        var writeError: Error?
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            var finished = false
+            synthesizer.write(utterance) { buffer in
+                guard let pcm = buffer as? AVAudioPCMBuffer else { return }
+                if pcm.frameLength == 0 {
+                    if !finished { finished = true; done.resume() }
+                    return
+                }
+                do {
+                    if file == nil { file = try AVAudioFile(forWriting: url, settings: pcm.format.settings) }
+                    try file?.write(from: pcm)
+                } catch { writeError = error }
+            }
+        }
+        file = nil
+        if let writeError { throw writeError }
+    }
+
+    // MARK: - Per-feature settings (ModelSettingsScope)
+
+    /// AI Chat and Writing Aid keep their own GPU layers, flash streaming and thinking level for the same model; each
+    /// load uses its own feature's values, switching feature reloads the model, and a feature load starts from the
+    /// default sampling. Uses the downloaded LFM3 1.7B (and LFM2.5-8B-A1B, a MoE, for flash streaming if present).
+    /// The user's own values for these keys are restored afterwards.
+    static func checkSettingsScopes() async throws -> [String] {
+        let backend = LLMBackend.shared
+        guard let model = ModelData.allModels().first(where: { $0.name == "LFM3 1.7B (Q4_0)" && backend.isModelAvailableLocally($0) }) else {
+            return ["Download LFM3 1.7B (Q4_0) in the app first"]
+        }
+        let writing = ModelSettingsScope.writingAid
+        let defaults = UserDefaults.standard
+        let moe = ModelData.allModels().first(where: { $0.name.hasPrefix("LFM2.5-8B-A1B") && backend.isModelAvailableLocally($0) })
+        var keys = [LLMBackend.gpuLayersKey(for: model, scope: nil), LLMBackend.gpuLayersKey(for: model, scope: writing),
+                    ModelSettingsScope.key("thinking_effort_muse", nil), ModelSettingsScope.key("thinking_effort_muse", writing)]
+        if let moe { keys += [LLMBackend.flashStreamingKey(for: moe, scope: nil), LLMBackend.flashStreamingKey(for: moe, scope: writing)] }
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) {
+                if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
+            }
+            backend.settingsScope = nil
+        }
+        var failures = [String]()
+        let maxLayers = backend.modelMaxGpuLayers(for: model)
+        defaults.set(maxLayers, forKey: LLMBackend.gpuLayersKey(for: model, scope: nil))
+        defaults.set(5, forKey: LLMBackend.gpuLayersKey(for: model, scope: writing))
+
+        func ask(_ label: String) async throws {
+            var reply = ""
+            try await backend.generate(prompt: "What is the capital of France? Answer in one word.", maxTokensOverride: 64) { text, _, _ in reply = text }
+            log("SCOPES: \(label) reply=\(reply.prefix(120))")
+            if !reply.localizedCaseInsensitiveContains("Paris") { failures.append("\(label) answer: \(reply.prefix(120))") }
+        }
+
+        // AI Chat: all layers on the GPU.
+        backend.settingsScope = nil
+        backend.selectedBackend = "GPU"
+        backend.contextWindow = 2048
+        backend.enableThinking = false
+        try await backend.loadModel(model)
+        let chatSignature = backend.loadedSignature ?? ""
+        log("SCOPES: chat signature \(chatSignature)")
+        if !chatSignature.hasPrefix("chat|") || !chatSignature.hasSuffix("|\(maxLayers)|false") {
+            failures.append("AI Chat load did not use AI Chat's \(maxLayers) layers: \(chatSignature)")
+        }
+        try await ask("chat")
+
+        // Writing Aid: same model, its own 5 layers; the loaded model must be reloaded, and sampling reset.
+        backend.topK = 5
+        backend.temperature = 0.2
+        backend.prepareFeatureLoad(scope: writing)
+        if backend.topK != 64 || backend.temperature != 1.0 || backend.enableAgentTools {
+            failures.append("Feature load kept another feature's sampling or agent tools")
+        }
+        backend.contextWindow = 2048
+        backend.enableThinking = false
+        if !backend.needsLoad(model) { failures.append("Writing Aid would reuse AI Chat's load") }
+        try await backend.loadModel(model)
+        let writingSignature = backend.loadedSignature ?? ""
+        log("SCOPES: writing signature \(writingSignature)")
+        if !writingSignature.hasPrefix(writing + "|") || !writingSignature.hasSuffix("|5|false") {
+            failures.append("Writing Aid load did not use its own 5 layers: \(writingSignature)")
+        }
+        if backend.needsLoad(model) { failures.append("Writing Aid reloads its own load") }
+        try await ask("writing")
+
+        // Thinking level: one value per feature.
+        ThinkingLevels.setSavedEffort(.muse, ThinkingLevels.low, scope: nil)
+        ThinkingLevels.setSavedEffort(.muse, ThinkingLevels.high, scope: writing)
+        if ThinkingLevels.savedEffort(.muse, scope: nil) == ThinkingLevels.savedEffort(.muse, scope: writing) {
+            failures.append("Thinking level shared between AI Chat and Writing Aid")
+        }
+        // Flash streaming: one switch per feature (MoE only).
+        if let moe, let path = try? backend.resolveModelGGUFPath(for: moe) {
+            defaults.set(false, forKey: LLMBackend.flashStreamingKey(for: moe, scope: nil))
+            defaults.set(true, forKey: LLMBackend.flashStreamingKey(for: moe, scope: writing))
+            let chatFlash = LLMBackend.flashStreamingEnabled(for: moe, path: path, scope: nil)
+            let writingFlash = LLMBackend.flashStreamingEnabled(for: moe, path: path, scope: writing)
+            log("SCOPES: flash streaming chat=\(chatFlash) writing=\(writingFlash)")
+            if chatFlash || !writingFlash { failures.append("Flash streaming shared between AI Chat and Writing Aid") }
+        }
+        // Back to AI Chat: reloaded with AI Chat's layers again.
+        backend.settingsScope = nil
+        if !backend.needsLoad(model) { failures.append("AI Chat would reuse Writing Aid's load") }
+        try await backend.loadModel(model)
+        if backend.loadedSignature != chatSignature { failures.append("AI Chat reload differs: \(backend.loadedSignature ?? "")") }
+        backend.unloadModel()
+        return failures
+    }
+
+    // MARK: - Aion (llama.cpp b12973 with llmhub-aion.patch)
 
     private static let aionURL = "https://huggingface.co/timmyboy26/aion-1.0-instruct-2.3b-q4_0-gguf/resolve/b783c0eec446e1c4f02b60d2ca7a6e60e0533d7f/Aion-1.0-Instruct-2.3B-Q4_0.gguf"
     private static let aionSHA256 = "82a71c2311e3803a166aa11da844d4b547839ed2d941c1384e812e29070519be"
@@ -429,7 +641,7 @@ enum DeviceSelfTests {
             let t0 = Date()
             try await backend.generateStream(
                 prompt: prompt, imageURL: nil, audioURL: nil, systemPrompt: nil,
-                temperature: 0, topK: 1, topP: 1, maxTokens: 1024, useThinking: false, enableAgentTools: false
+                temperature: 0, topK: 1, topP: 1, useThinking: false, enableAgentTools: false
             ) { text, _, tokensPerSecond in reply = text; speed = tokensPerSecond }
             log("\(tag) \(label): \(String(format: "%.1f", Date().timeIntervalSince(t0))) s decode tok/s=\(String(format: "%.1f", speed)) reply=\(reply.prefix(800))")
             if let expected, !reply.localizedCaseInsensitiveContains(expected) { failures.append("\(tag) \(label): \(reply.prefix(300))") }
@@ -457,7 +669,7 @@ enum DeviceSelfTests {
             var speed = 0.0
             try await backend.generateStream(
                 prompt: prompt, imageURL: nil, audioURL: nil, systemPrompt: nil,
-                temperature: 0, topK: 1, topP: 1, maxTokens: 256, useThinking: false, enableAgentTools: false
+                temperature: 0, topK: 1, topP: 1, useThinking: false, enableAgentTools: false
             ) { text, _, tokensPerSecond in reply = text; speed = tokensPerSecond }
             log("AION_CATALOG: decode tok/s=\(String(format: "%.1f", speed)) reply=\(reply.prefix(300))")
             return reply
@@ -583,11 +795,204 @@ enum DeviceSelfTests {
         try? FileManager.default.removeItem(at: documents.appendingPathComponent("llmhub-test-inkling-circle.jpg"))
     }
 
+    // MARK: - LFM3 speech models (VibeVoice / Live Camera)
+
+    /// LFM3 Audio 2B (VibeVoice) or LFM3 Omni 2B (Live Camera), through the app's own path (LLMBackend.loadModel,
+    /// openVoiceConversation, DirectLlamaCppBackend.voiceRespond, as the screens call them). The spoken questions are
+    /// made on the phone with AVSpeechSynthesizer. Audio: three turns, the later ones must remember the first. Omni: a
+    /// question about a red circle frame, then one about a blue square frame, then the latency of 1, 2 and 4 frames.
+    /// The models stay in their folders for the screens. Logs LFM3_VOICE lines.
+    static func checkLfm3Speech(omni: Bool) async throws -> [String] {
+        let name = omni ? "LFM3 Omni 2B" : "LFM3 Audio 2B"
+        guard let model = ModelData.models.first(where: { $0.name == "\(name) (Q4_0)" }),
+              let projector = ModelData.models.first(where: { $0.name.hasPrefix(name) && $0.isDependencyOnly }) else {
+            return ["No \(name) catalog entries"]
+        }
+        let llm = LLMBackend.shared
+        if !llm.isModelAvailableLocally(model) { try await downloadIntoModelFolder(model) }
+        if !llm.isModelAvailableLocally(projector) { try await downloadIntoModelFolder(projector) }
+        llm.prepareFeatureLoad(scope: omni ? ModelSettingsScope.liveCamera : ModelSettingsScope.vibeVoice)
+        llm.contextWindow = 8192
+        llm.maxTokens = 8192
+        llm.enableAudio = true
+        llm.enableVision = omni
+        llm.enableThinking = false
+        let started = Date()
+        try await llm.loadModel(model)
+        let prompt = omni ? LiveCameraScreen.systemPrompt : IOS17VibeVoiceScreenPrompt.speech
+        try await llm.openVoiceConversation(systemPrompt: prompt, model: model)
+        log("LFM3_VOICE: loaded \(name) in \(Int(Date().timeIntervalSince(started) * 1000)) ms, footprint \(footprintMB()) MB")
+        defer { llm.unloadModel() }
+
+        var failures = [String]()
+        func expect(_ reply: String, _ words: [String]) {
+            if !words.contains(where: { reply.localizedCaseInsensitiveContains($0) }) { failures.append("\(name): \(reply)") }
+        }
+        if omni {
+            expect(try await speechTurn("What color is the shape you can see?", frames: [testFrame(.red, circle: true)], prompt: prompt), ["red"])
+            expect(try await speechTurn("What shape is it now?", frames: [testFrame(.blue, circle: false)], prompt: prompt), ["square", "rectangle"])
+            // It answers what the user says, not what it sees: questions that have nothing to do with the picture.
+            await DirectLlamaCppBackend.shared.resetVoice(systemPrompt: prompt)
+            expect(try await speechTurn("What is the capital of France?", frames: [testFrame(.red, circle: true)], prompt: prompt), ["paris"])
+            _ = try await speechTurn("Hi! My name is Daniel, and my favorite fruit is mango.", frames: [testFrame(.blue, circle: false)], prompt: prompt)
+            expect(try await speechTurn("What is my favorite fruit?", frames: [testFrame(.red, circle: true)], prompt: prompt), ["mango"])
+            let looking = try await speechTurn("What am I looking at?", frames: [testFrame(.red, circle: true)], prompt: prompt)
+            if !looking.localizedCaseInsensitiveContains("you") || ["i am looking", "i'm looking", "i see"].contains(where: { looking.localizedCaseInsensitiveContains($0) }) {
+                failures.append("\(name) second person (back camera): \(looking)")
+            }
+            // The front camera shows the user: it talks to them as "you", not about "the person" in the picture.
+            let front = LiveCameraScreen.systemPrompt
+            await DirectLlamaCppBackend.shared.resetVoice(systemPrompt: front)
+            let thirdWords = ["the person", "the user", "this person", "a person", "the man", "a man", "the woman", " he ", " she ", " his ", " her "]
+            let seen = try await speechTurn("Can you see me? Tell me what I look like.", frames: [testFace()], prompt: front)
+            if !seen.localizedCaseInsensitiveContains("you") || thirdWords.contains(where: { " \(seen) ".localizedCaseInsensitiveContains($0) }) {
+                failures.append("\(name) second person: \(seen)")
+            }
+            let seenAgain = try await speechTurn("What color is my shirt?", frames: [testFace()], prompt: front)
+            if thirdWords.contains(where: { " \(seenAgain) ".localizedCaseInsensitiveContains($0) }) { failures.append("\(name) second person: \(seenAgain)") }
+            // Speed: a long reply, generated against real time (the voice chokes below 1x).
+            await DirectLlamaCppBackend.shared.resetVoice(systemPrompt: prompt)
+            _ = try await speechTurn("Tell me a short story about a cat, in five sentences.", frames: [testFrame(.red, circle: true)], prompt: prompt, transcribeReply: false)
+            for count in [1, 2, 4] {
+                await DirectLlamaCppBackend.shared.resetVoice(systemPrompt: prompt)
+                let frames = (0..<count).map { _ in testFrame(.red, circle: true) }
+                _ = try await speechTurn("What color is the shape you can see?", frames: frames, prompt: prompt, transcribeReply: false)
+            }
+        } else {
+            _ = try await speechTurn("Hi! My name is Daniel, and my favorite fruit is mango.", prompt: prompt)
+            expect(try await speechTurn("What is my favorite fruit?", prompt: prompt), ["mango"])
+            expect(try await speechTurn("And what is my name?", prompt: prompt), ["daniel"])
+        }
+        return failures
+    }
+
+    /// One spoken turn; returns the reply's text.
+    private static func speechTurn(_ question: String, frames: [DirectLlamaCppBackend.VoiceFrame] = [], prompt: String,
+                                   transcribeReply: Bool = true) async throws -> String {
+        let pcm = await spoken(question)
+        let backend = DirectLlamaCppBackend.shared
+        let rate = await backend.voiceSampleRate
+        var text = ""
+        var speech = [Float]()
+        let timing = TimingBox()
+        for try await event in await backend.voiceRespond(pcm: pcm, frames: frames, systemPrompt: prompt, onTiming: { timing.value = $0 }) {
+            switch event {
+            case .text(let piece): text += piece
+            case .audio(let samples): speech += samples
+            }
+        }
+        let heard = await backend.transcribeVoice(pcm: pcm) ?? ""
+        let spokenBack = transcribeReply && !speech.isEmpty ? await backend.transcribeVoice(pcm: resample(speech, from: rate, to: 16000)) ?? "" : ""
+        let t = timing.value
+        // Speech made per second of generating it, after the first audio: below 1 the voice runs dry and chokes.
+        let speechSeconds = Double(speech.count) / Double(rate)
+        let generating = Double((t?.replyMs ?? 0) - (t?.firstAudioMs ?? 0)) / 1000
+        let realtime = generating > 0 ? speechSeconds / generating : 0
+        log("LFM3_VOICE: realtime=\(String(format: "%.2f", realtime))x turn frames=\(frames.count) audio=\(String(format: "%.1f", Double(pcm.count) / 16000)) s heard='\(heard)' reply='\(text.trimmingCharacters(in: .whitespacesAndNewlines))' "
+            + "speech=\(String(format: "%.1f", Double(speech.count) / Double(rate))) s spoken='\(spokenBack)' prefill=\(t?.prefillMs ?? -1) ms "
+            + "firstAudio=\(t?.firstAudioMs ?? -1) ms reply=\(t?.replyMs ?? -1) ms context=\(t?.contextUsed ?? -1)/\(t?.contextSize ?? -1) footprint=\(footprintMB()) MB")
+        if speech.isEmpty { throw NSError(domain: "LFM3_VOICE", code: 1, userInfo: [NSLocalizedDescriptionKey: "No speech in the reply to: \(question)"]) }
+        return text
+    }
+
+    private final class TimingBox: @unchecked Sendable { var value: DirectLlamaCppBackend.VoiceTiming? }
+
+    /// `text` read by the system voice, as 16 kHz mono float samples.
+    private static func spoken(_ text: String) async -> [Float] {
+        let synthesizer = AVSpeechSynthesizer()
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
+        var samples = [Float]()
+        var sourceRate = 22050.0
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            var finished = false
+            synthesizer.write(utterance) { buffer in
+                guard let pcm = buffer as? AVAudioPCMBuffer else { return }
+                if pcm.frameLength == 0 {
+                    if !finished { finished = true; done.resume() }
+                    return
+                }
+                sourceRate = pcm.format.sampleRate
+                if let floats = pcm.floatChannelData {
+                    samples += UnsafeBufferPointer(start: floats[0], count: Int(pcm.frameLength))
+                } else if let ints = pcm.int16ChannelData {
+                    samples += UnsafeBufferPointer(start: ints[0], count: Int(pcm.frameLength)).map { Float($0) / 32768 }
+                }
+            }
+        }
+        _ = synthesizer
+        return resample(samples, from: Int(sourceRate), to: 16000)
+    }
+
+    private static func resample(_ pcm: [Float], from: Int, to: Int) -> [Float] {
+        guard from != to, !pcm.isEmpty else { return pcm }
+        let n = pcm.count * to / from
+        return (0..<n).map { i in
+            let x = Double(i) * Double(from) / Double(to)
+            let j = min(Int(x), pcm.count - 1), k = min(j + 1, pcm.count - 1)
+            return pcm[j] + (pcm[k] - pcm[j]) * Float(x - Double(j))
+        }
+    }
+
+    /// A 512x384 camera-like frame with one coloured shape on a light background, RGB24.
+    private static func testFrame(_ color: UIColor, circle: Bool) -> DirectLlamaCppBackend.VoiceFrame {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 384), format: format).image { context in
+            UIColor(white: 0.92, alpha: 1).setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 512, height: 384))
+            color.setFill()
+            if circle { context.cgContext.fillEllipse(in: CGRect(x: 136, y: 72, width: 240, height: 240)) }
+            else { context.cgContext.fill(CGRect(x: 146, y: 82, width: 220, height: 220)) }
+        }
+        var rgba = [UInt8](repeating: 0, count: 512 * 384 * 4)
+        let ctx = CGContext(data: &rgba, width: 512, height: 384, bitsPerComponent: 8, bytesPerRow: 512 * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: 512, height: 384))
+        var rgb = Data(count: 512 * 384 * 3)
+        for i in 0..<(512 * 384) { rgb[i * 3] = rgba[i * 4]; rgb[i * 3 + 1] = rgba[i * 4 + 1]; rgb[i * 3 + 2] = rgba[i * 4 + 2] }
+        return DirectLlamaCppBackend.VoiceFrame(rgb: rgb, width: 512, height: 384)
+    }
+
+    /// A simple drawn face and shoulders, standing in for the user on the front camera.
+    private static func testFace() -> DirectLlamaCppBackend.VoiceFrame {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 512, height: 384), format: format).image { context in
+            let c = context.cgContext
+            UIColor(red: 0.80, green: 0.85, blue: 0.90, alpha: 1).setFill(); c.fill(CGRect(x: 0, y: 0, width: 512, height: 384))
+            UIColor(red: 0.20, green: 0.35, blue: 0.70, alpha: 1).setFill(); c.fillEllipse(in: CGRect(x: 136, y: 280, width: 240, height: 200))
+            UIColor(red: 0.93, green: 0.76, blue: 0.62, alpha: 1).setFill(); c.fillEllipse(in: CGRect(x: 186, y: 90, width: 140, height: 180))
+            UIColor(red: 0.25, green: 0.15, blue: 0.10, alpha: 1).setFill(); c.fillEllipse(in: CGRect(x: 180, y: 70, width: 152, height: 70))
+            UIColor.black.setFill()
+            c.fillEllipse(in: CGRect(x: 222, y: 160, width: 14, height: 14)); c.fillEllipse(in: CGRect(x: 276, y: 160, width: 14, height: 14))
+            UIColor(red: 0.70, green: 0.25, blue: 0.25, alpha: 1).setStroke(); c.setLineWidth(5)
+            c.addArc(center: CGPoint(x: 256, y: 205), radius: 28, startAngle: 0.3, endAngle: .pi - 0.3, clockwise: false); c.strokePath()
+        }
+        var rgba = [UInt8](repeating: 0, count: 512 * 384 * 4)
+        let ctx = CGContext(data: &rgba, width: 512, height: 384, bitsPerComponent: 8, bytesPerRow: 512 * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.draw(image.cgImage!, in: CGRect(x: 0, y: 0, width: 512, height: 384))
+        var rgb = Data(count: 512 * 384 * 3)
+        for i in 0..<(512 * 384) { rgb[i * 3] = rgba[i * 4]; rgb[i * 3 + 1] = rgba[i * 4 + 1]; rgb[i * 3 + 2] = rgba[i * 4 + 2] }
+        return DirectLlamaCppBackend.VoiceFrame(rgb: rgb, width: 512, height: 384)
+    }
+
+    /// The app's memory footprint (what iOS counts against its limit), in MB.
+    private static func footprintMB() -> Int {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return result == KERN_SUCCESS ? Int(info.phys_footprint >> 20) : -1
+    }
+
     /// Downloads a catalog GGUF into its model folder, as the app's downloader names it.
     private static func downloadIntoModelFolder(_ model: AIModel) async throws {
         let folder = try SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: .llamaCpp)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        log("INKLING: downloading \(model.name)")
+        log("DOWNLOAD: \(model.name)")
         let (temporary, _) = try await URLSession.shared.download(from: URL(string: model.url)!)
         let target = folder.appendingPathComponent(model.requiredFileNames[0])
         try? FileManager.default.removeItem(at: target)
@@ -622,7 +1027,7 @@ enum DeviceSelfTests {
         let thinkingBefore = backend.enableThinking
         let visionBefore = backend.enableVision
         backend.enableVision = true
-        let flashKey = LLMBackend.flashStreamingKey(for: model)
+        let flashKey = LLMBackend.flashStreamingKey(for: model, scope: nil)
         let flashBefore = UserDefaults.standard.object(forKey: flashKey)
         defer {
             backend.enableThinking = thinkingBefore
@@ -704,7 +1109,7 @@ enum DeviceSelfTests {
         var failures = [String]()
         for (index, level) in ThinkingLevels.levels(family).enumerated() {
             backend.enableThinking = index > 0
-            if index > 0 { ThinkingLevels.setSavedEffort(family, level.effort) }
+            if index > 0 { ThinkingLevels.setSavedEffort(family, level.effort, scope: nil) }
             var reply = ""
             var speed = 0.0
             started = Date()

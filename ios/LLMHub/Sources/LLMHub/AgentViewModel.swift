@@ -2,14 +2,6 @@ import Foundation
 import SwiftUI
 import Combine
 
-public enum AgentVoiceMode: String, CaseIterable, Identifiable {
-    case system = "System"
-    case whisper = "Whisper"
-    case gemma = "Gemma"
-
-    public var id: String { rawValue }
-}
-
 public enum AgentMessageItem: Identifiable {
     case text(id: String, sender: Sender, content: String, timestamp: Date)
     case toolCall(id: String, name: String, args: String, status: ToolStatus, result: String?)
@@ -18,7 +10,6 @@ public enum AgentMessageItem: Identifiable {
     public enum Sender {
         case user
         case agent
-        case system
     }
 
     public enum ToolStatus {
@@ -42,8 +33,6 @@ public class AgentViewModel: ObservableObject {
 
     @Published public var messages: [AgentMessageItem] = []
     @Published public var isGenerating: Bool = false
-    @Published public var voiceMode: AgentVoiceMode = .system
-    @Published public var selectedAsrModelName: String? = nil
     @Published public var inputText: String = ""
     @Published public var isWebSearchEnabled: Bool = false
     @Published var mcpSettings: MCPSettings = MCPClient.shared.loadSettings()
@@ -53,6 +42,19 @@ public class AgentViewModel: ObservableObject {
 
     public init() {
         if mcpSettings.enabled && !mcpSettings.url.isEmpty { connectMCP(mcpSettings) }
+    }
+
+    /// The Agent's context window for [modelName]: its own value per model (as on Android), else the old single
+    /// Agent setting, else 4096.
+    static func agentContextWindow(for modelName: String) -> Double {
+        let perModel = UserDefaults.standard.double(forKey: "agent_max_tokens_\(modelName)")
+        if perModel > 0 { return perModel }
+        let legacy = UserDefaults.standard.double(forKey: "agent_max_tokens")
+        return legacy > 0 ? legacy : 4096
+    }
+
+    static func setAgentContextWindow(_ value: Double, for modelName: String) {
+        UserDefaults.standard.set(value, forKey: "agent_max_tokens_\(modelName)")
     }
 
     func connectMCP(_ settings: MCPSettings) {
@@ -105,10 +107,6 @@ public class AgentViewModel: ObservableObject {
         }
     }
 
-    public func clearMessages() {
-        messages = []
-    }
-
     public func sendMessage(_ text: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !isGenerating else { return }
 
@@ -123,22 +121,28 @@ public class AgentViewModel: ObservableObject {
         isGenerating = true
 
         Task {
-            // Lazy load model if not loaded yet
-            if !LLMBackend.shared.isLoaded {
+            // The Agent's model with the Agent's own settings: loaded when missing, or when the loaded model is another
+            // one or was loaded with other settings (AI Chat's or another feature's).
+            do {
                 let savedName = UserDefaults.standard.string(forKey: "agent_model_name") ?? ""
-                if let modelToLoad = ModelData.allModels().first(where: {
-                    $0.name == savedName && $0.isLanguageModel && !$0.isDependencyOnly && ModelData.isModelFullyAvailableLocally($0)
+                var candidates = ModelData.allModels()
+                if let appleModel = appleFoundationModelIfAvailable() { candidates.append(appleModel) }
+                if let modelToLoad = candidates.first(where: {
+                    $0.name == savedName && (($0.isLanguageModel && !$0.isDependencyOnly && ModelDownloadViewModel.shared.isDownloaded($0))
+                        || $0.id == LLMBackend.appleFoundationAliasId)
                 }) ?? ModelData.allModels().first(where: {
-                    ModelData.isModelFullyAvailableLocally($0) && !$0.isDependencyOnly && $0.isLanguageModel
+                    ModelDownloadViewModel.shared.isDownloaded($0) && !$0.isDependencyOnly && $0.isLanguageModel
                 }) {
                     do {
-                        let savedMaxTokens = UserDefaults.standard.double(forKey: "agent_max_tokens")
-                        let maxTok = savedMaxTokens > 0 ? savedMaxTokens : 4096
+                        let maxTok = Self.agentContextWindow(for: modelToLoad.name)
                         let modelContextCap = LLMBackend.shared.modelMaxContextWindow(for: modelToLoad)
                         let effectiveContext = min(max(1, Int(maxTok)), modelContextCap)
+                        LLMBackend.shared.prepareFeatureLoad(scope: ModelSettingsScope.agent)
                         LLMBackend.shared.maxTokens = min(Int(maxTok), effectiveContext)
                         LLMBackend.shared.contextWindow = effectiveContext
-                        try await LLMBackend.shared.loadModel(modelToLoad)
+                        if LLMBackend.shared.needsLoad(modelToLoad) {
+                            try await LLMBackend.shared.loadModel(modelToLoad)
+                        }
                     } catch {
                         print("Agent lazy load failed: \(error.localizedDescription)")
                     }
@@ -195,8 +199,7 @@ public class AgentViewModel: ObservableObject {
                     || LLMBackend.shared.currentlyLoadedModel?.lowercased().contains("granite 4.2") == true
                 let enableThinking = (UserDefaults.standard.object(forKey: "agent_enable_thinking") as? Bool ?? true) && !isGranite42
                 LLMBackend.shared.enableThinking = enableThinking
-                let savedMaxTokens = UserDefaults.standard.double(forKey: "agent_max_tokens")
-                let maxTok = savedMaxTokens > 0 ? savedMaxTokens : 4096
+                let maxTok = Self.agentContextWindow(for: LLMBackend.shared.currentlyLoadedModel ?? "")
                 if let loadedName = LLMBackend.shared.currentlyLoadedModel,
                    let model = ModelData.allModels().first(where: { $0.name == loadedName }) {
                     let modelContextCap = LLMBackend.shared.modelMaxContextWindow(for: model)
@@ -279,8 +282,7 @@ public class AgentViewModel: ObservableObject {
             || LLMBackend.shared.currentlyLoadedModel?.lowercased().contains("granite 4.2") == true
         let enableThinking = (UserDefaults.standard.object(forKey: "agent_enable_thinking") as? Bool ?? true) && !isGranite42
         LLMBackend.shared.enableThinking = enableThinking
-        let savedMaxTokens = UserDefaults.standard.double(forKey: "agent_max_tokens")
-        let maxTok = savedMaxTokens > 0 ? savedMaxTokens : 4096
+        let maxTok = Self.agentContextWindow(for: LLMBackend.shared.currentlyLoadedModel ?? "")
         if let loadedName = LLMBackend.shared.currentlyLoadedModel,
            let model = ModelData.allModels().first(where: { $0.name == loadedName }) {
             let modelContextCap = LLMBackend.shared.modelMaxContextWindow(for: model)
@@ -434,40 +436,6 @@ public class AgentViewModel: ObservableObject {
         return ParsedTool(name: rawName, args: rawArgs)
     }
 
-    private func parseNameAndArgs(from text: String) -> ParsedTool? {
-        let clean = text.trimmingCharacters(in: CharacterSet(charactersIn: "[] \t\n\r"))
-        
-        var name = ""
-        var argsStr = ""
-
-        let parenIdx = clean.firstIndex(of: "(")
-        let colonIdx = clean.firstIndex(of: ":")
-
-        if let pIdx = parenIdx, (colonIdx == nil || pIdx < colonIdx!) {
-            name = String(clean[..<pIdx]).trimmingCharacters(in: .whitespaces)
-            argsStr = String(clean[clean.index(after: pIdx)...])
-                .trimmingCharacters(in: CharacterSet(charactersIn: ")\"'] \t\n\r"))
-        } else if let cIdx = colonIdx {
-            name = String(clean[..<cIdx]).trimmingCharacters(in: .whitespaces)
-            argsStr = String(clean[clean.index(after: cIdx)...]).trimmingCharacters(in: .whitespaces)
-        } else {
-            return nil
-        }
-
-        let knownTools: Set<String> = ["show_map", "send_email", "send_sms", "add_calendar_event", "create_calendar_event", "check_weather", "get_current_weather", "set_alarm", "toggle_flashlight", "calculate_math"]
-        let lowerArgsPrefix = argsStr.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-
-        var normalizedName = name.lowercased().replacingOccurrences(of: ".", with: "_")
-        if knownTools.contains(lowerArgsPrefix) {
-            normalizedName = lowerArgsPrefix
-            if let pIdx = argsStr.firstIndex(of: "(") {
-                argsStr = String(argsStr[argsStr.index(after: pIdx)...]).trimmingCharacters(in: CharacterSet(charactersIn: ")\"'] \t\n\r"))
-            }
-        }
-
-        return ParsedTool(name: normalizedName, args: argsStr)
-    }
-
     private func handleParsedToolCall(_ tool: ParsedTool, originalPrompt: String) async {
         let toolId = UUID().uuidString
         let canonicalRequestedName = canonicalToolName(tool.name)
@@ -522,8 +490,7 @@ public class AgentViewModel: ObservableObject {
 
         case "add_calendar_event", "create_calendar_event":
             let title = extractArgValue(from: tool.args, key: "title") ?? extractFirstPart(from: tool.args)
-            let dateStr = extractArgValue(from: tool.args, key: "date") ?? "tomorrow"
-            let res = await AgentTools.shared.addCalendarEvent(title: title, dateStr: dateStr)
+            let res = await AgentTools.shared.addCalendarEvent(title: title)
             updateToolCall(id: toolId, status: .success, result: res)
             messages.append(.text(id: UUID().uuidString, sender: .agent, content: res, timestamp: Date()))
 

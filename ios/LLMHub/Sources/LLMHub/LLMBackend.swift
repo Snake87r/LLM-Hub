@@ -5,6 +5,28 @@ import UIKit
 import ImageIO
 #endif
 
+/// Which feature's per-model load settings apply, as on Android (ConfigScope): GPU layers, flash streaming and the
+/// thinking level are stored per feature, so loading a model in one feature never uses another feature's settings.
+/// nil is AI Chat, which keeps the original keys.
+enum ModelSettingsScope {
+    static let translator = "translator"
+    static let writingAid = "writing_aid"
+    static let scamDetector = "scam_detector"
+    static let vibeCoder = "vibe_coder"
+    static let agent = "agent"
+    static let transcriber = "transcriber"
+    static let vibeVoice = "vibe_voice"
+    static let liveCamera = "live_camera"
+    /// The Translator's conversation mode (LFM3 Omni): its own settings, apart from the Translator's text mode.
+    static let liveTranslator = "live_translator"
+    static let music = "music"
+
+    /// The feature whose settings the model now in use runs with (LLMBackend.settingsScope), for the prompt builders.
+    nonisolated(unsafe) static var active: String?
+
+    static func key(_ base: String, _ scope: String?) -> String { scope.map { "\($0)::\(base)" } ?? base }
+}
+
 @MainActor
 class LLMBackend: ObservableObject {
     static let shared = LLMBackend()
@@ -14,7 +36,7 @@ class LLMBackend: ObservableObject {
     private static let harmonyEndTag = "<|end|>"
     private static let harmonyFinalHeader = "<|start|>assistant<|channel|>final<|message|>"
     private static let harmonyAssistantHeader = "<|start|>assistant"
-    private static let appleFoundationAliasId = "apple.foundation.system"
+    static let appleFoundationAliasId = "apple.foundation.system"
 
     @Published var isLoaded: Bool = false
     @Published var currentlyLoadedModel: String? = nil
@@ -32,6 +54,16 @@ class LLMBackend: ObservableObject {
     var enableAudio: Bool = true
     var enableThinking: Bool = true
     var enableAgentTools: Bool = true
+    /// The feature whose per-model settings the next load and the loaded model use (ModelSettingsScope); nil is AI Chat.
+    /// Where an LFM3 speech model's projector runs for the next loads (Live Camera's Audio Backend: true is Metal,
+    /// false the CPU); nil keeps it with the model. Every feature load starts from nil (prepareFeatureLoad).
+    var speechProjectorOnGpu: Bool? = nil
+
+    var settingsScope: String? = nil {
+        didSet { ModelSettingsScope.active = settingsScope }
+    }
+    /// The settings the loaded model was loaded with (loadSignature), so a feature reloads it when its own differ.
+    private(set) var loadedSignature: String?
 
 
     private init() {}
@@ -418,28 +450,7 @@ class LLMBackend: ObservableObject {
         return parts.joined()
     }
 
-    // Strips the rendered analysis<|message|> prefix (and optional <|channel|> variant)
-    // to return pure thinking text. <|channel|> is a non-rendering special token so the
-    // llama.cpp stream shows "analysis<|message|>..." not "<|channel|>analysis<|message|>...".
-    // While the short prefix is still assembling token-by-token (e.g. "analy"), we hide
-    // it entirely rather than showing partial scaffold text.
     private static let harmonyAnalysisPrefixShort = "analysis<|message|>"
-    private static func extractHarmonyThinking(_ raw: String) -> String {
-        let shortPrefix = Self.harmonyAnalysisPrefixShort
-        // Full short prefix present — strip and return content after it.
-        if raw.hasPrefix(shortPrefix) {
-            return String(raw.dropFirst(shortPrefix.count))
-        }
-        // Full long prefix present.
-        if let range = raw.range(of: Self.harmonyAnalysisHeader) {
-            return String(raw[range.upperBound...])
-        }
-        // Prefix is still assembling (e.g. "a", "anal", "analysis<|"); hide until complete.
-        if shortPrefix.hasPrefix(raw) || Self.harmonyAnalysisHeader.hasPrefix(raw) {
-            return ""
-        }
-        return raw
-    }
 
     private static func normalizeHarmonyOutput(_ raw: String) -> (text: String, hasHarmonyMarkers: Bool) {
         let analysisHeader = Self.harmonyAnalysisHeader
@@ -653,49 +664,8 @@ class LLMBackend: ObservableObject {
         return remainder.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func legacyModelDirectory(for model: AIModel) -> URL? {
-        guard let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
-        return documentsDir.appendingPathComponent("models").appendingPathComponent(model.id)
-    }
-
-    private func hasAllRequiredFiles(in directory: URL, for model: AIModel) -> Bool {
-        guard !model.requiredFileNames.isEmpty else { return false }
-        return model.requiredFileNames.allSatisfy { fileName in
-            FileManager.default.fileExists(atPath: directory.appendingPathComponent(fileName).path)
-        }
-    }
-
-    private func installedModelDirectory(for model: AIModel) -> URL? {
-        try? SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: model.inferenceFramework)
-    }
-
-    func isModelAvailableLocally(_ model: AIModel) -> Bool {
-        if model.modelFormat == .gguf {
-            return (try? resolveModelGGUFPath(for: model)) != nil
-        }
-
-        if model.source == "Custom", FileManager.default.fileExists(atPath: model.url) {
-            return true
-        }
-
-        if let runAnywhereDir = installedModelDirectory(for: model),
-           FileManager.default.fileExists(atPath: runAnywhereDir.path),
-           hasAllRequiredFiles(in: runAnywhereDir, for: model) {
-            return true
-        }
-
-        if let legacyDir = legacyModelDirectory(for: model),
-           FileManager.default.fileExists(atPath: legacyDir.path),
-           hasAllRequiredFiles(in: legacyDir, for: model) {
-            return true
-        }
-
-        return false
-    }
-
-    private func filename(from url: URL) -> String {
-        AIModel.localFileName(forRemoteName:
-            URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.split(separator: "/").last.map(String.init) ?? url.lastPathComponent)
+    nonisolated func isModelAvailableLocally(_ model: AIModel) -> Bool {
+        ModelFileLookup.isModelAvailableLocally(model)
     }
 
     private func loadedAIModel() -> AIModel? {
@@ -729,200 +699,25 @@ class LLMBackend: ObservableObject {
         return nil
     }
 
-    func listGGUFFiles(in directory: URL) -> [URL] {
-        guard let contents = try? FileManager.default.contentsOfDirectory(
-            at: directory,
-            includingPropertiesForKeys: [.isRegularFileKey],
-            options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
-
-        return contents
-            .filter { $0.pathExtension.lowercased() == "gguf" }
-            .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+    // File lookups live in ModelFileLookup so settings sheets can run them off the main thread.
+    nonisolated func ggufFileURL(for model: AIModel) -> URL? {
+        ModelFileLookup.ggufFileURL(for: model)
     }
 
-    func ggufFileURL(for model: AIModel) -> URL? {
-        guard model.modelFormat == .gguf,
-              let path = try? resolveModelGGUFPath(for: model) else { return nil }
-        return URL(fileURLWithPath: path)
+    nonisolated func modelMaxGpuLayers(for model: AIModel) -> Int {
+        ModelFileLookup.modelMaxGpuLayers(for: model)
     }
 
-    func modelMaxGpuLayers(for model: AIModel) -> Int {
-        guard model.modelFormat == .gguf,
-              let url = ggufFileURL(for: model),
-              let limit = GGUFLayerLimits.read(from: url) else {
-            return GGUFLayerLimits.unknown
-        }
-        return limit
-    }
-
-    func resolveModelGGUFPath(for model: AIModel) throws -> String {
-        // 1. Direct path check if model.url is a local file path
-        if !model.url.hasPrefix("http://") && !model.url.hasPrefix("https://") {
-            let directUrl = URL(fileURLWithPath: model.url)
-            if FileManager.default.fileExists(atPath: directUrl.path) {
-                if !directUrl.lastPathComponent.lowercased().contains("mmproj") && !directUrl.lastPathComponent.lowercased().contains("projector") {
-                    return directUrl.path
-                }
-                let directory = directUrl.deletingLastPathComponent()
-                if let mainModel = listGGUFFiles(in: directory).first(where: {
-                    let name = $0.lastPathComponent.lowercased()
-                    return !name.contains("mmproj") && !name.contains("projector")
-                }) {
-                    return mainModel.path
-                }
-            }
-        }
-
-        // 2. Candidate folders for imported/custom or standard models
-        var candidateDirs: [URL] = []
-        if let dir = try? SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: .llamaCpp) {
-            candidateDirs.append(dir)
-        }
-        if let dir = try? SimplifiedFileManager.shared.getModelFolderURL(modelId: model.id, framework: model.inferenceFramework) {
-            if !candidateDirs.contains(dir) { candidateDirs.append(dir) }
-        }
-        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-            candidateDirs.append(docs.appendingPathComponent("ImportedModels/\(model.id)", isDirectory: true))
-            candidateDirs.append(docs.appendingPathComponent("ImportedModels", isDirectory: true))
-            candidateDirs.append(docs.appendingPathComponent("models/\(model.id)", isDirectory: true))
-        }
-        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            candidateDirs.append(appSupport.appendingPathComponent("Models", isDirectory: true))
-        }
-
-        // Search candidate dirs for exact matching filename first
-        let targetFilename: String? = {
-            if !model.url.hasPrefix("http://") && !model.url.hasPrefix("https://") {
-                return URL(fileURLWithPath: model.url).lastPathComponent.lowercased()
-            } else if let u = URL(string: model.url) {
-                return filename(from: u).lowercased()
-            }
-            return nil
-        }()
-
-        if let targetFilename = targetFilename, !targetFilename.contains("mmproj") {
-            for dir in candidateDirs {
-                let candidateFile = dir.appendingPathComponent(targetFilename)
-                if FileManager.default.fileExists(atPath: candidateFile.path) {
-                    return candidateFile.path
-                }
-            }
-        }
-
-        // Search candidate dirs for any valid non-projector GGUF file
-        for dir in candidateDirs {
-            let files = listGGUFFiles(in: dir)
-            if let targetFilename = targetFilename,
-               let exact = files.first(where: { $0.lastPathComponent.lowercased() == targetFilename }) {
-                return exact.path
-            }
-            if let quantTag = quantizationTag(from: model.name),
-               let quantMatched = files.first(where: {
-                   let lower = $0.lastPathComponent.lowercased()
-                   return !lower.contains("mmproj") && !lower.contains("projector") && lower.contains(quantTag)
-               }) {
-                return quantMatched.path
-            }
-            if let preferred = files.first(where: {
-                let lower = $0.lastPathComponent.lowercased()
-                return !lower.contains("mmproj") && !lower.contains("projector")
-            }) {
-                return preferred.path
-            }
-        }
-
-        throw NSError(domain: "LLMBackend", code: -101, userInfo: [NSLocalizedDescriptionKey: "Main GGUF file not found for model \(model.name)"])
-    }
-
-    private func quantizationTag(from modelName: String) -> String? {
-        guard let leftParen = modelName.lastIndex(of: "("),
-              let rightParen = modelName.lastIndex(of: ")"),
-              leftParen < rightParen else {
-            return nil
-        }
-        let tag = modelName[modelName.index(after: leftParen)..<rightParen]
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        return tag.isEmpty ? nil : tag
-    }
-
-    private func familyStem(from modelName: String) -> String {
-        modelName
-            .replacingOccurrences(of: "\\s*\\([^)]*\\)\\s*$", with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
+    nonisolated func resolveModelGGUFPath(for model: AIModel) throws -> String {
+        try ModelFileLookup.resolveModelGGUFPath(for: model)
     }
 
     private func resolveVisionProjectorPath(for model: AIModel) -> String? {
-        // Custom imported models store the vision projector path in additionalFiles.
-        if model.source == "Custom" {
-            let mmprojPath = model.additionalFiles.first {
-                let lower = $0.lowercased()
-                return lower.contains("mmproj") || lower.hasSuffix(".gguf")
-            }
-            if let path = mmprojPath, FileManager.default.fileExists(atPath: path) {
-                return path
-            }
-            return nil
-        }
-
-        let stem = familyStem(from: model.name)
-        let quantTag = quantizationTag(from: model.name)
-
-        let allDependencyModels = ModelData.allModels().filter { $0.isDependencyOnly && $0.inferenceFramework == model.inferenceFramework }
-        let candidates = allDependencyModels.filter { isModelAvailableLocally($0) }
-
-        print("🔍 [LLMBackend] resolveVisionProjectorPath model=\(model.name) stem='\(stem)' quantTag=\(quantTag ?? "nil") totalDeps=\(allDependencyModels.count) downloadedDeps=\(candidates.count) downloadedNames=\(candidates.map(\.name))")
-
-        let scored = candidates.compactMap { candidate -> (score: Int, path: String)? in
-            let candidateName = candidate.name.lowercased()
-            var score = 0
-
-            if candidateName.contains(stem) {
-                score += 3
-            }
-            if let quantTag,
-               candidateName.contains(quantTag) || candidate.url.lowercased().contains(quantTag) {
-                score += 3
-            }
-            if candidateName.contains("vision projector") || candidateName.contains("mmproj") {
-                score += 1
-            }
-
-            guard let folderURL = try? SimplifiedFileManager.shared.getModelFolderURL(modelId: candidate.id, framework: candidate.inferenceFramework) else {
-                return nil
-            }
-
-            let files = listGGUFFiles(in: folderURL)
-            guard let mmprojFile = files.first(where: { $0.lastPathComponent.lowercased().contains("mmproj") }) ?? files.first else {
-                return nil
-            }
-
-            return (score, mmprojFile.path)
-        }
-        .sorted { lhs, rhs in
-            if lhs.score == rhs.score {
-                return lhs.path < rhs.path
-            }
-            return lhs.score > rhs.score
-        }
-
-        print("🔍 [LLMBackend] resolveVisionProjectorPath scored=\(scored.map { "score=\($0.score) path=\($0.path)" })")
-        // Require a minimum score of 3 (stem match) to avoid cross-family projector matches.
-        // A score of 1 (only mmproj keyword) is not enough — the projector must belong to the same model family.
-        return scored.first(where: { $0.score >= 3 })?.path
+        ModelFileLookup.resolveVisionProjectorPath(for: model)
     }
 
-    func isVisionProjectorAvailable(for model: AIModel) -> Bool {
-        if model.modelFormat == .litertlm {
-            return true
-        }
-        let path = resolveVisionProjectorPath(for: model)
-        print("🔍 [LLMBackend] isVisionProjectorAvailable model=\(model.name) result=\(path != nil) path=\(path ?? "nil")")
-        return path != nil
+    nonisolated func isVisionProjectorAvailable(for model: AIModel) -> Bool {
+        ModelFileLookup.isVisionProjectorAvailable(for: model)
     }
 
 #if canImport(UIKit)
@@ -947,14 +742,8 @@ class LLMBackend: ObservableObject {
     }
 #endif
 
-    func modelMaxContextWindow(for model: AIModel) -> Int {
-        if model.modelFormat == .gguf,
-           let url = ggufFileURL(for: model),
-           let fileContext = GGUFLayerLimits.readContextLength(from: url) {
-            return fileContext
-        }
-        let advertised = model.contextWindowSize > 0 ? model.contextWindowSize : 4096
-        return max(1, advertised)
+    nonisolated func modelMaxContextWindow(for model: AIModel) -> Int {
+        ModelFileLookup.modelMaxContextWindow(for: model)
     }
 
     func clampedContextWindow(_ requested: Int, for model: AIModel) -> Int {
@@ -976,6 +765,8 @@ class LLMBackend: ObservableObject {
         self.isLoaded = false
         self.currentlyLoadedModel = nil
         self.loadedContextWindow = nil
+        self.loadedSignature = nil
+        ModelSettingsScope.active = settingsScope
 
         if model.id == Self.appleFoundationAliasId {
             guard let nativeModel = appleFoundationModelIfAvailable() else {
@@ -986,6 +777,7 @@ class LLMBackend: ObservableObject {
             isLoaded = true
             currentlyLoadedModel = model.name
             loadedContextWindow = nativeModel.contextWindowSize
+            loadedSignature = loadSignature(for: model)
             return
         }
 
@@ -1010,6 +802,7 @@ class LLMBackend: ObservableObject {
             isLoaded = true
             currentlyLoadedModel = model.name
             loadedContextWindow = effectiveContext
+            loadedSignature = loadSignature(for: model)
             return
         }
         #endif
@@ -1022,22 +815,24 @@ class LLMBackend: ObservableObject {
                 ])
             }
             let modelPath = try resolveModelGGUFPath(for: model)
-            let projector = model.supportsVision && enableVision
+            // An LFM3 speech model needs its projector to hear and speak (audio encoder, speech decoder).
+            let projector = (model.supportsVision && enableVision) || (model.isLfm3Speech && enableAudio)
                 ? resolveVisionProjectorPath(for: model) : nil
             let contextSize = clampedContextWindow(contextWindow, for: model)
             let isCPU = selectedBackend.caseInsensitiveCompare("CPU") == .orderedSame
-            let maxLayers = modelMaxGpuLayers(for: model)
-            let flash = Self.flashStreamingEnabled(for: model, path: modelPath)
+            let flash = Self.flashStreamingEnabled(for: model, path: modelPath, scope: settingsScope)
             // Flash streaming: the prompt on the GPU, decode on the CPU, no layers on the GPU.
             let gpuLayers = isCPU || flash ? 0 : storedGpuLayers(for: model)
             try await DirectLlamaCppBackend.shared.load(
                 path: modelPath, projector: projector,
                 contextSize: contextSize, gpuLayers: gpuLayers,
-                flashStreaming: flash, gpuPrefill: !isCPU
+                flashStreaming: flash, gpuPrefill: !isCPU,
+                projectorOnGpu: model.isLfm3Speech ? speechProjectorOnGpu : nil
             )
             isLoaded = true
             currentlyLoadedModel = model.name
             loadedContextWindow = contextSize
+            loadedSignature = loadSignature(for: model)
             return
         }
 
@@ -1046,19 +841,74 @@ class LLMBackend: ObservableObject {
         ])
     }
 
-    /// MoE GGUFs stream their experts from storage (CPU) unless the user turned flash streaming off for the model.
-    static func flashStreamingEnabled(for model: AIModel, path: String) -> Bool {
-        guard GGUFLayerLimits.isMoe(URL(fileURLWithPath: path)) else { return false }
-        return UserDefaults.standard.object(forKey: flashStreamingKey(for: model)) as? Bool ?? true
+    // MARK: Spoken conversation (LFM3 speech models, see DirectLlamaCppBackend+Voice.swift)
+
+    /// Opens a spoken conversation on the loaded LFM3 speech model; throws when its projector is missing.
+    func openVoiceConversation(systemPrompt: String, model: AIModel) async throws {
+        guard model.isLfm3Speech, currentlyLoadedModel == model.name else {
+            throw NSError(domain: "LLMBackend", code: -130, userInfo: [NSLocalizedDescriptionKey: "No LFM3 speech model is loaded"])
+        }
+        guard await DirectLlamaCppBackend.shared.supportsSpeech else {
+            throw NSError(domain: "LLMBackend", code: -131, userInfo: [
+                NSLocalizedDescriptionKey: String(format: AppSettings.shared.localized("voice_model_needs_projector"), model.name)
+            ])
+        }
+        try await DirectLlamaCppBackend.shared.openVoice(systemPrompt: systemPrompt, thinkHeader: model.isLfm3Omni)
     }
 
-    static func flashStreamingKey(for model: AIModel) -> String { "flash_streaming_\(model.id)" }
+    /// MoE GGUFs stream their experts from storage (CPU) unless the user turned flash streaming off for the model.
+    static func flashStreamingEnabled(for model: AIModel, path: String, scope: String? = ModelSettingsScope.active) -> Bool {
+        guard GGUFLayerLimits.isMoe(URL(fileURLWithPath: path)) else { return false }
+        return UserDefaults.standard.object(forKey: flashStreamingKey(for: model, scope: scope)) as? Bool ?? true
+    }
+
+    static func flashStreamingKey(for model: AIModel, scope: String?) -> String {
+        ModelSettingsScope.key("flash_streaming_\(model.id)", scope)
+    }
+
+    static func gpuLayersKey(for model: AIModel, scope: String?) -> String {
+        ModelSettingsScope.key("gpu_layers_\(model.id)", scope)
+    }
+
+    /// What a load of [model] with the current settings would use; equal to loadedSignature when no reload is needed.
+    func loadSignature(for model: AIModel) -> String {
+        var parts = [settingsScope ?? "chat", model.name, String(clampedContextWindow(contextWindow, for: model))]
+        if model.modelFormat == .litertlm {
+            parts += [String(model.supportsVision && enableVision), String(model.supportsAudio && enableAudio)]
+        } else if model.modelFormat == .gguf, let path = try? resolveModelGGUFPath(for: model) {
+            let isCPU = selectedBackend.caseInsensitiveCompare("CPU") == .orderedSame
+            let flash = Self.flashStreamingEnabled(for: model, path: path, scope: settingsScope)
+            parts += [isCPU ? "cpu" : "gpu", String(flash), String(isCPU || flash ? 0 : storedGpuLayers(for: model)),
+                      String(model.supportsVision && enableVision), String(model.isLfm3Speech && enableAudio),
+                      model.isLfm3Speech ? String(describing: speechProjectorOnGpu) : ""]
+        }
+        return parts.joined(separator: "|")
+    }
+
+    /// The settings a feature's load starts from, so nothing carries over from AI Chat or another feature: the
+    /// feature's own scope, default sampling (64, 0.95, 1.0; a feature may set its own after this), the GPU backend
+    /// and no agent tools.
+    func prepareFeatureLoad(scope: String) {
+        settingsScope = scope
+        topK = 64
+        topP = 0.95
+        temperature = 1.0
+        selectedBackend = "GPU"
+        enableAgentTools = false
+        speechProjectorOnGpu = nil
+    }
+
+    /// Whether [model] must be (re)loaded to run with the current settings: another model, or the loaded one with
+    /// different settings (another feature's GPU layers, backend, flash streaming, context, vision or audio).
+    func needsLoad(_ model: AIModel) -> Bool {
+        !isLoaded || currentlyLoadedModel != model.name || loadedSignature != loadSignature(for: model)
+    }
 
     /// The saved GPU layer count for a GPU load, all layers by default. Not used under flash streaming, which reads the
     /// prompt on the GPU and decodes on the CPU.
     func storedGpuLayers(for model: AIModel) -> Int {
         let maxLayers = modelMaxGpuLayers(for: model)
-        let key = "gpu_layers_\(model.id)"
+        let key = Self.gpuLayersKey(for: model, scope: settingsScope)
         guard UserDefaults.standard.object(forKey: key) != nil else { return maxLayers }
         let stored = UserDefaults.standard.integer(forKey: key)
         if stored == 999, maxLayers != GGUFLayerLimits.unknown { return maxLayers }
@@ -1084,6 +934,24 @@ class LLMBackend: ObservableObject {
         return filePath
     }
 
+    /// The context size an imported .litertlm declares (LiteRT-LM reads it from the file), like a GGUF header's.
+    #if canImport(LiteRTLM)
+    /// What a downloaded or imported .litertlm says about itself (image and audio input, MTP drafter, context size).
+    func liteRTFileInfo(for model: AIModel) -> LiteRTLMBackend.FileInfo? {
+        guard model.modelFormat == .litertlm, let path = try? resolveLiteRTModelPath(for: model) else { return nil }
+        return LiteRTLMBackend.fileInfo(path: path)
+    }
+    #endif
+
+    func liteRTContextLength(for model: AIModel) -> Int? {
+        #if canImport(LiteRTLM)
+        guard model.modelFormat == .litertlm, let path = try? resolveLiteRTModelPath(for: model) else { return nil }
+        return LiteRTLMBackend.maxContextTokens(path: path)
+        #else
+        return nil
+        #endif
+    }
+
     func unloadModel() {
         Task {
             await DirectLlamaCppBackend.shared.unload()
@@ -1106,6 +974,7 @@ class LLMBackend: ObservableObject {
         maxTokensOverride: Int? = nil,
         stopSequences: [String] = [],
         enableAgentToolsOverride: Bool? = nil,
+        liteRtHistory: [(isUser: Bool, text: String)] = [],
         onUpdate: @escaping (String, Int, Double) -> Void
     ) async throws {
         if currentlyLoadedModel == "Apple Foundation Model" {
@@ -1123,22 +992,40 @@ class LLMBackend: ObservableObject {
         // ── LiteRT-LM path ──────────────────────────────────────────────────
         #if canImport(LiteRTLM)
         if let model = loadedAIModel(), model.modelFormat == .litertlm {
-            let effectiveMaxTokens: Int = {
-                if let override = maxTokensOverride { return max(1, override) }
-                return max(1, maxTokens)
-            }()
-            _ = effectiveMaxTokens // LiteRT-LM respects SamplerConfig; maxTokens passed for parity
+            // A video: Gemma 4 / 3n take its frames as images (1 a second, as many as the context holds) and its
+            // soundtrack as audio.
+            var videoFrames: [URL] = []
+            var videoSound: URL?
+            var stillImage = enableVision ? imageURL : nil
+            if let imageURL, enableVision, ChatVideoSampler.isVideo(imageURL), model.takesVideo {
+                stillImage = nil
+                let seconds = max(1, min(ChatVideoSampler.maxSeconds, (max(2048, clampedContextWindow(contextWindow, for: model)) - 1536) / 260))
+                let frames = await ChatVideoSampler.frames(url: imageURL, fps: 1, seconds: seconds, maxSide: 768)
+                videoFrames = ChatVideoSampler.jpegFiles(frames)
+                if enableAudio, model.supportsAudio, !frames.isEmpty,
+                   let pcm = await ChatVideoSampler.soundtrack16k(url: imageURL, seconds: Double(frames.count)) {
+                    videoSound = ChatVideoSampler.wavFile(pcm)
+                }
+            }
+            defer { (videoFrames + [videoSound].compactMap { $0 }).forEach { try? FileManager.default.removeItem(at: $0) } }
+            // The frames go in as separate images: say they are one video's frames in order, or Gemma describes them
+            // as images (llama.cpp's video template marks them itself). Same note as Android's ChatViewModel.
+            let videoPrompt = videoFrames.isEmpty ? prompt
+                : "The images are frames of one video, one per second from the start, in order.\n\n\(prompt)"
             try await LiteRTLMBackend.shared.generateStream(
-                prompt: prompt,
-                imageURL: enableVision ? imageURL : nil,
-                audioURL: enableAudio ? audioURL : nil,
+                prompt: videoPrompt,
+                imageURL: stillImage,
+                extraImageURLs: videoFrames,
+                audioURL: videoSound ?? (enableAudio ? audioURL : nil),
                 systemPrompt: systemPrompt,
                 temperature: temperature,
                 topK: topK,
                 topP: topP,
-                maxTokens: effectiveMaxTokens,
                 useThinking: model.supportsThinking && enableThinking,
                 enableAgentTools: (enableAgentToolsOverride ?? enableAgentTools) && model.name.contains("Gemma 4") && !model.name.contains("Translate") && model.modelFormat == .litertlm,
+                // An imported .litertlm whose file says it thinks: LiteRT-LM's own thinking switch.
+                nativeThinkingSwitch: model.source == "Custom" && model.supportsThinking ? enableThinking : nil,
+                history: liteRtHistory,
                 onUpdate: onUpdate
             )
             return
@@ -1296,13 +1183,27 @@ class LLMBackend: ObservableObject {
                 }
                 let path = try resolveModelGGUFPath(for: model)
                 let isCPU = selectedBackend.caseInsensitiveCompare("CPU") == .orderedSame
-                let flash = Self.flashStreamingEnabled(for: model, path: path)
+                let flash = Self.flashStreamingEnabled(for: model, path: path, scope: settingsScope)
                 try await DirectLlamaCppBackend.shared.load(
                     path: path, projector: projector,
                     contextSize: clampedContextWindow(contextWindow, for: model),
                     gpuLayers: isCPU || flash ? 0 : storedGpuLayers(for: model),
-                    flashStreaming: flash, gpuPrefill: !isCPU
+                    flashStreaming: flash, gpuPrefill: !isCPU,
+                    projectorOnGpu: model.isLfm3Speech ? speechProjectorOnGpu : nil
                 )
+                if ChatVideoSampler.isVideo(imageURL) {
+                    // A video: up to 20 s at 2 frames a second (as many as the context holds, about 110 tokens a
+                    // frame) in llama.cpp's video file; LFM3 Omni also hears the soundtrack.
+                    let seconds = max(2, min(ChatVideoSampler.maxSeconds, (max(2048, clampedContextWindow(contextWindow, for: model)) - 1536) / 220))
+                    let frames = await ChatVideoSampler.frames(url: imageURL, fps: 2, seconds: seconds, maxSide: 512)
+                    // The soundtrack only with the chat's audio switch on, as for Gemma on LiteRT-LM.
+                    let sound = enableAudio && model.isLfm3Omni && !frames.isEmpty
+                        ? await ChatVideoSampler.soundtrack16k(url: imageURL, seconds: Double(frames.count) / 2) : nil
+                    guard let video = ChatVideoSampler.rawVideo(frames: frames, fps: 2, audio: sound) else {
+                        throw NSError(domain: "LLMBackend", code: -112, userInfo: [NSLocalizedDescriptionKey: "Could not read the video"])
+                    }
+                    imageData = video
+                } else {
                 #if canImport(UIKit)
                 // Keep vision input at 448 pixels. Sending the full-resolution photo makes
                 // llama.cpp split tall images into many costly 512px vision slices.
@@ -1315,9 +1216,27 @@ class LLMBackend: ObservableObject {
                 #else
                 imageData = try Data(contentsOf: imageURL)
                 #endif
+                }
             }
-            if imageData != nil, isLfm3Model {
-                usePrompt = Self.insertingLfm3ImageMarker(DirectLlamaCppBackend.mediaMarker, into: usePrompt)
+            // LFM3 Audio / Omni hear the recording through their projector: a 16 kHz WAV after the image, as the
+            // card's "spoken question about an image".
+            var audioData: Data?
+            if let audioURL, enableAudio, model.isLfm3Speech {
+                guard resolveVisionProjectorPath(for: model) != nil else {
+                    throw NSError(domain: "LLMBackend", code: -131, userInfo: [
+                        NSLocalizedDescriptionKey: String(format: AppSettings.shared.localized("voice_model_needs_projector"), model.name)
+                    ])
+                }
+                if let wav = prepareGemmaAudioInput(from: audioURL, destinationDirectory: FileManager.default.temporaryDirectory,
+                                                    filePrefix: "chat_audio") {
+                    audioData = try Data(contentsOf: wav)
+                    try? FileManager.default.removeItem(at: wav)
+                }
+            }
+            let mediaCount = (imageData != nil ? 1 : 0) + (audioData != nil ? 1 : 0)
+            if mediaCount > 0, isLfm3Model {
+                usePrompt = Self.insertingLfm3ImageMarker(
+                    String(repeating: DirectLlamaCppBackend.mediaMarker, count: mediaCount), into: usePrompt)
             }
             if imageData != nil, isInklingModel, !usePrompt.contains(DirectLlamaCppBackend.mediaMarker) {
                 usePrompt = InklingFormat.insertingImageMarker(DirectLlamaCppBackend.mediaMarker, into: usePrompt)
@@ -1330,7 +1249,7 @@ class LLMBackend: ObservableObject {
                     ? ["<|im_end|>", "<|im_start|>user", "<|im_start|>system"]
                     : stopSequences
             let stream = await DirectLlamaCppBackend.shared.stream(
-                prompt: usePrompt, imageData: imageData,
+                prompt: usePrompt, imageData: imageData, audioData: audioData,
                 maxTokens: effectiveMaxTokens, temperature: temperature,
                 topK: topK, topP: topP, stopSequences: effectiveStops,
                 renderSpecialTokens: isInklingModel
@@ -1354,7 +1273,7 @@ class LLMBackend: ObservableObject {
                     : gemmaText
                 let display = isInklingModel
                     ? InklingFormat.normalizeOutput(
-                        update.text, thinkingEnabled: modelSupportsThinking && enableThinking,
+                        update.text,
                         open: Self.thinkingSentinelOpen, close: Self.thinkingSentinelClose)
                     : isHarmonyModel ? Self.normalizeHarmonyOutput(museText).0 : museText
                 onUpdate(display, update.completionTokens, update.tokensPerSecond)
@@ -1422,18 +1341,18 @@ enum ThinkingLevels {
     }
 
     /// The level chosen in the settings while thinking is on, or the model's default.
-    static func savedEffort(_ family: Family) -> Double {
-        if family == .inkling { return InklingFormat.savedEffort }
-        let saved = UserDefaults.standard.object(forKey: "thinking_effort_\(family.rawValue)") as? Double
+    static func savedEffort(_ family: Family, scope: String? = ModelSettingsScope.active) -> Double {
+        if family == .inkling { return InklingFormat.savedEffort(scope: scope) }
+        let saved = UserDefaults.standard.object(forKey: ModelSettingsScope.key("thinking_effort_\(family.rawValue)", scope)) as? Double
         guard let saved, levels(family).dropFirst().contains(where: { abs($0.effort - saved) < 0.001 }) else {
             return defaultEffort(family)
         }
         return saved
     }
 
-    static func setSavedEffort(_ family: Family, _ effort: Double) {
-        if family == .inkling { InklingFormat.savedEffort = effort; return }
-        UserDefaults.standard.set(effort, forKey: "thinking_effort_\(family.rawValue)")
+    static func setSavedEffort(_ family: Family, _ effort: Double, scope: String? = ModelSettingsScope.active) {
+        if family == .inkling { InklingFormat.setSavedEffort(effort, scope: scope); return }
+        UserDefaults.standard.set(effort, forKey: ModelSettingsScope.key("thinking_effort_\(family.rawValue)", scope))
     }
 
     /// The words the Muse Glimmer and GPT-OSS templates use for an effort code.
@@ -1488,14 +1407,18 @@ enum InklingFormat {
     static let effortKey = "inkling_thinking_effort"
 
     /// The thinking level chosen in the settings while thinking is on (high until one is chosen).
-    static var savedEffort: Double {
-        get { (UserDefaults.standard.object(forKey: effortKey) as? Double).map { min(max($0, 0), 0.99) } ?? 0.7 } // medium by default
-        set { UserDefaults.standard.set(newValue, forKey: effortKey) }
+    static func savedEffort(scope: String? = ModelSettingsScope.active) -> Double {
+        (UserDefaults.standard.object(forKey: ModelSettingsScope.key(effortKey, scope)) as? Double)
+            .map { min(max($0, 0), 0.99) } ?? 0.7 // medium by default
+    }
+
+    static func setSavedEffort(_ effort: Double, scope: String? = ModelSettingsScope.active) {
+        UserDefaults.standard.set(effort, forKey: ModelSettingsScope.key(effortKey, scope))
     }
 
     /// The saved level with thinking on, 0 ("none") with it off, written as the template writes it.
     static func effortBlock(thinkingEnabled: Bool) -> String {
-        let level = thinkingEnabled ? savedEffort : 0
+        let level = thinkingEnabled ? savedEffort() : 0
         return system + text + "Thinking effort level: " + (level == 0 ? "0" : "\(level)") + end
     }
 
@@ -1546,7 +1469,7 @@ enum InklingFormat {
     /// Cumulative output as the app's text: thinking blocks between the sentinels, and the text blocks as the answer.
     /// Thinking is shown at every effort level: at effort 0 ("thinking off") the model still writes a short thought,
     /// and it is shown rather than hidden.
-    static func normalizeOutput(_ raw: String, thinkingEnabled: Bool, open: String, close: String) -> String {
+    static func normalizeOutput(_ raw: String, open: String, close: String) -> String {
         var answer = ""
         var thought = ""
         var thinkingOpen = false
@@ -1586,5 +1509,268 @@ enum InklingFormat {
         let visibleThought = thought.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !visibleThought.isEmpty else { return answer }
         return open + visibleThought + (thinkingOpen ? "" : close + answer)
+    }
+}
+
+/// Model file lookups that touch only the file system (no backend state), so they can run off the main thread.
+enum ModelFileLookup {
+    static func legacyModelDirectory(for model: AIModel) -> URL? {
+        guard let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first else { return nil }
+        return documentsDir.appendingPathComponent("models").appendingPathComponent(model.id)
+    }
+
+    private static func hasAllRequiredFiles(in directory: URL, for model: AIModel) -> Bool {
+        guard !model.requiredFileNames.isEmpty else { return false }
+        return model.requiredFileNames.allSatisfy { fileName in
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent(fileName).path)
+        }
+    }
+
+    private static func installedModelDirectory(for model: AIModel) -> URL? {
+        SimplifiedFileManager.shared.existingModelFolderURL(modelId: model.id, framework: model.inferenceFramework)
+    }
+
+    static func isModelAvailableLocally(_ model: AIModel) -> Bool {
+        if model.modelFormat == .gguf {
+            return (try? resolveModelGGUFPath(for: model)) != nil
+        }
+
+        if model.source == "Custom", FileManager.default.fileExists(atPath: model.url) {
+            return true
+        }
+
+        if let runAnywhereDir = installedModelDirectory(for: model),
+           FileManager.default.fileExists(atPath: runAnywhereDir.path),
+           hasAllRequiredFiles(in: runAnywhereDir, for: model) {
+            return true
+        }
+
+        if let legacyDir = legacyModelDirectory(for: model),
+           FileManager.default.fileExists(atPath: legacyDir.path),
+           hasAllRequiredFiles(in: legacyDir, for: model) {
+            return true
+        }
+
+        return false
+    }
+
+    private static func filename(from url: URL) -> String {
+        AIModel.localFileName(forRemoteName:
+            URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.split(separator: "/").last.map(String.init) ?? url.lastPathComponent)
+    }
+
+    static func listGGUFFiles(in directory: URL) -> [URL] {
+        guard let contents = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+
+        return contents
+            .filter { $0.pathExtension.lowercased() == "gguf" }
+            .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+    }
+
+    static func ggufFileURL(for model: AIModel) -> URL? {
+        guard model.modelFormat == .gguf,
+              let path = try? resolveModelGGUFPath(for: model) else { return nil }
+        return URL(fileURLWithPath: path)
+    }
+
+    static func modelMaxGpuLayers(for model: AIModel) -> Int {
+        guard model.modelFormat == .gguf,
+              let url = ggufFileURL(for: model),
+              let limit = GGUFLayerLimits.read(from: url) else {
+            return GGUFLayerLimits.unknown
+        }
+        return limit
+    }
+
+    static func resolveModelGGUFPath(for model: AIModel) throws -> String {
+        // 1. Direct path check if model.url is a local file path
+        if !model.url.hasPrefix("http://") && !model.url.hasPrefix("https://") {
+            let directUrl = URL(fileURLWithPath: model.url)
+            if FileManager.default.fileExists(atPath: directUrl.path) {
+                if !directUrl.lastPathComponent.lowercased().contains("mmproj") && !directUrl.lastPathComponent.lowercased().contains("projector") {
+                    return directUrl.path
+                }
+                let directory = directUrl.deletingLastPathComponent()
+                if let mainModel = listGGUFFiles(in: directory).first(where: {
+                    let name = $0.lastPathComponent.lowercased()
+                    return !name.contains("mmproj") && !name.contains("projector")
+                }) {
+                    return mainModel.path
+                }
+            }
+        }
+
+        // 2. Candidate folders for imported/custom or standard models
+        var candidateDirs: [URL] = []
+        if let dir = SimplifiedFileManager.shared.existingModelFolderURL(modelId: model.id, framework: .llamaCpp) {
+            candidateDirs.append(dir)
+        }
+        if let dir = SimplifiedFileManager.shared.existingModelFolderURL(modelId: model.id, framework: model.inferenceFramework) {
+            if !candidateDirs.contains(dir) { candidateDirs.append(dir) }
+        }
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            candidateDirs.append(docs.appendingPathComponent("ImportedModels/\(model.id)", isDirectory: true))
+            candidateDirs.append(docs.appendingPathComponent("ImportedModels", isDirectory: true))
+            candidateDirs.append(docs.appendingPathComponent("models/\(model.id)", isDirectory: true))
+        }
+        if let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            candidateDirs.append(appSupport.appendingPathComponent("Models", isDirectory: true))
+            candidateDirs.append(ModelStorage.root)
+        }
+
+        // Search candidate dirs for exact matching filename first
+        let targetFilename: String? = {
+            if !model.url.hasPrefix("http://") && !model.url.hasPrefix("https://") {
+                return URL(fileURLWithPath: model.url).lastPathComponent.lowercased()
+            } else if let u = URL(string: model.url) {
+                return filename(from: u).lowercased()
+            }
+            return nil
+        }()
+
+        if let targetFilename = targetFilename, !targetFilename.contains("mmproj") {
+            for dir in candidateDirs {
+                let candidateFile = dir.appendingPathComponent(targetFilename)
+                if FileManager.default.fileExists(atPath: candidateFile.path) {
+                    return candidateFile.path
+                }
+            }
+        }
+
+        // Search candidate dirs for any valid non-projector GGUF file
+        for dir in candidateDirs {
+            let files = listGGUFFiles(in: dir)
+            if let targetFilename = targetFilename,
+               let exact = files.first(where: { $0.lastPathComponent.lowercased() == targetFilename }) {
+                return exact.path
+            }
+            if let quantTag = quantizationTag(from: model.name),
+               let quantMatched = files.first(where: {
+                   let lower = $0.lastPathComponent.lowercased()
+                   return !lower.contains("mmproj") && !lower.contains("projector") && lower.contains(quantTag)
+               }) {
+                return quantMatched.path
+            }
+            if let preferred = files.first(where: {
+                let lower = $0.lastPathComponent.lowercased()
+                return !lower.contains("mmproj") && !lower.contains("projector")
+            }) {
+                return preferred.path
+            }
+        }
+
+        throw NSError(domain: "LLMBackend", code: -101, userInfo: [NSLocalizedDescriptionKey: "Main GGUF file not found for model \(model.name)"])
+    }
+
+    private static func quantizationTag(from modelName: String) -> String? {
+        guard let leftParen = modelName.lastIndex(of: "("),
+              let rightParen = modelName.lastIndex(of: ")"),
+              leftParen < rightParen else {
+            return nil
+        }
+        let tag = modelName[modelName.index(after: leftParen)..<rightParen]
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return tag.isEmpty ? nil : tag
+    }
+
+    private static func familyStem(from modelName: String) -> String {
+        modelName
+            .replacingOccurrences(of: "\\s*\\([^)]*\\)\\s*$", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    static func resolveVisionProjectorPath(for model: AIModel) -> String? {
+        // Custom imported models store the vision projector path in additionalFiles.
+        if model.source == "Custom" {
+            let mmprojPath = model.additionalFiles.first {
+                let lower = $0.lowercased()
+                return lower.contains("mmproj") || lower.hasSuffix(".gguf")
+            }
+            if let path = mmprojPath, FileManager.default.fileExists(atPath: path) {
+                return path
+            }
+            return nil
+        }
+
+        let stem = familyStem(from: model.name)
+        let quantTag = quantizationTag(from: model.name)
+
+        let allDependencyModels = ModelData.allModels().filter { $0.isDependencyOnly && $0.inferenceFramework == model.inferenceFramework }
+        let candidates = allDependencyModels.filter { isModelAvailableLocally($0) }
+
+        print("🔍 [LLMBackend] resolveVisionProjectorPath model=\(model.name) stem='\(stem)' quantTag=\(quantTag ?? "nil") totalDeps=\(allDependencyModels.count) downloadedDeps=\(candidates.count) downloadedNames=\(candidates.map(\.name))")
+
+        let scored = candidates.compactMap { candidate -> (score: Int, path: String)? in
+            let candidateName = candidate.name.lowercased()
+            var score = 0
+
+            if candidateName.contains(stem) {
+                score += 3
+            }
+            if let quantTag,
+               candidateName.contains(quantTag) || candidate.url.lowercased().contains(quantTag) {
+                score += 3
+            }
+            if candidateName.contains("vision projector") || candidateName.contains("mmproj") {
+                score += 1
+            }
+
+            guard let folderURL = SimplifiedFileManager.shared.existingModelFolderURL(modelId: candidate.id, framework: candidate.inferenceFramework) else {
+                return nil
+            }
+
+            let files = listGGUFFiles(in: folderURL)
+            guard let mmprojFile = files.first(where: { $0.lastPathComponent.lowercased().contains("mmproj") }) ?? files.first else {
+                return nil
+            }
+
+            return (score, mmprojFile.path)
+        }
+        .sorted { lhs, rhs in
+            if lhs.score == rhs.score {
+                return lhs.path < rhs.path
+            }
+            return lhs.score > rhs.score
+        }
+
+        print("🔍 [LLMBackend] resolveVisionProjectorPath scored=\(scored.map { "score=\($0.score) path=\($0.path)" })")
+        // Require a minimum score of 3 (stem match) to avoid cross-family projector matches.
+        // A score of 1 (only mmproj keyword) is not enough — the projector must belong to the same model family.
+        return scored.first(where: { $0.score >= 3 })?.path
+    }
+
+    static func isVisionProjectorAvailable(for model: AIModel) -> Bool {
+        if model.modelFormat == .litertlm {
+            return true
+        }
+        let path = resolveVisionProjectorPath(for: model)
+        print("🔍 [LLMBackend] isVisionProjectorAvailable model=\(model.name) result=\(path != nil) path=\(path ?? "nil")")
+        return path != nil
+    }
+
+    static func modelMaxContextWindow(for model: AIModel) -> Int {
+        if model.modelFormat == .gguf,
+           let url = ggufFileURL(for: model),
+           let fileContext = GGUFLayerLimits.readContextLength(from: url) {
+            return fileContext
+        }
+        let advertised = model.contextWindowSize > 0 ? model.contextWindowSize : 4096
+        return max(1, advertised)
+    }
+}
+
+extension AIModel {
+    /// Aion 1.0 Instruct in LiteRT-LM format answers only the newest question when the whole chat arrives inside one
+    /// message, so AI Chat, VibeVoice and Vibe Coder give it the earlier turns as LiteRT-LM history instead (as on Android).
+    var usesLiteRtHistory: Bool {
+        modelFormat == .litertlm && name.localizedCaseInsensitiveContains("aion")
     }
 }

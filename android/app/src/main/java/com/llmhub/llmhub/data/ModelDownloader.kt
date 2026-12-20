@@ -109,22 +109,22 @@ class ModelDownloader(
 
                 return when (responseCode) {
                     in 200..299, 206 -> {
-                        "✓ Token HAS ACCESS to the model file"
+                        "Token HAS ACCESS to the model file"
                     }
                     401 -> {
                         if (isPubliclyAccessible) {
-                            "✓ Model is PUBLIC (accessible without token), but your saved token is INVALID (HTTP 401). The app will download it unauthenticated."
+                            "Model is PUBLIC (accessible without token), but your saved token is INVALID (HTTP 401). The app will download it unauthenticated."
                         } else {
-                            "✗ Token is INVALID or REVOKED (HTTP 401).\n" +
+                            "Token is INVALID or REVOKED (HTTP 401).\n" +
                             "Check the token saved in Settings\n" +
                             "Visit: https://huggingface.co/settings/tokens to verify"
                         }
                     }
                     403 -> {
                         if (isPubliclyAccessible) {
-                            "✓ Model is PUBLIC (accessible without token), but your saved token is FORBIDDEN (HTTP 403). The app will download it unauthenticated."
+                            "Model is PUBLIC (accessible without token), but your saved token is FORBIDDEN (HTTP 403). The app will download it unauthenticated."
                         } else {
-                            "✗ Access DENIED (HTTP 403).\n" +
+                            "Access DENIED (HTTP 403).\n" +
                             "This model may be GATED and require:\n" +
                             "  1. Accepting the license on HuggingFace\n" +
                             "  2. Using a token with sufficient permissions\n" +
@@ -132,10 +132,10 @@ class ModelDownloader(
                         }
                     }
                     404 -> {
-                        "✗ File not found (HTTP 404).\nCheck: File path/name in model config"
+                        "File not found (HTTP 404).\nCheck: File path/name in model config"
                     }
                     else -> {
-                        "✗ HTTP $responseCode - Unexpected response from HuggingFace"
+                        "HTTP $responseCode - Unexpected response from HuggingFace"
                     }
                 }
             }
@@ -166,14 +166,14 @@ class ModelDownloader(
             connection.disconnect()
 
             when (responseCode) {
-                in 200..299 -> "✓ Repo exists and token has access"
-                401 -> "✗ Token invalid/expired (HTTP 401)"
-                403 -> "✗ Access denied - likely gated model (HTTP 403)\nVisit: https://huggingface.co/$repoId to accept license"
-                404 -> "✗ Repo not found (HTTP 404) or is private without access"
-                else -> "⚠ HTTP $responseCode - unclear access status"
+                in 200..299 -> "Repo exists and token has access"
+                401 -> "Token invalid/expired (HTTP 401)"
+                403 -> "Access denied - likely gated model (HTTP 403)\nVisit: https://huggingface.co/$repoId to accept license"
+                404 -> "Repo not found (HTTP 404) or is private without access"
+                else -> "HTTP $responseCode - unclear access status"
             }
         } catch (e: Exception) {
-            "⚠ Could not validate token: ${e.message}"
+            "Could not validate token: ${e.message}"
         }
     }
 
@@ -331,13 +331,6 @@ class ModelDownloader(
             return@flow
         }
 
-        // Handle stable_diffusion models (ZIP extraction) - check by category
-        if (model.category == "image_generation") {
-            Log.i(TAG, "Routing to Stable Diffusion downloader for: ${model.name}")
-            downloadStableDiffusionModel(model).collect { emit(it) }
-            return@flow
-        }
-
         val modelsDir = File(context.filesDir, "models")
         if (!modelsDir.exists()) {
             modelsDir.mkdirs()
@@ -348,9 +341,20 @@ class ModelDownloader(
             legacyFile.renameTo(modelFile)
         }
 
+        // The download goes into <file>.part and takes the model's file name only once every byte is there, so a
+        // download in progress (or cut off) never looks like a downloaded model: the model lists, the vision projector
+        // check and the projector lookup all go by the final name.
+        val partFile = modelFile.partialDownload()
+        // An older build downloaded into the final name: a file short of the expected size is a partial one.
+        if (modelFile.exists() && model.sizeBytes > 0 && modelFile.length() < model.sizeBytes && !partFile.exists()) {
+            modelFile.renameTo(partFile)
+        }
+
         // Check for partial file
-        var downloadedBytes = if (modelFile.exists()) modelFile.length() else 0L
+        var downloadedBytes = if (partFile.exists()) partFile.length() else 0L
         var inferredTotalBytes = if (model.sizeBytes > 0) model.sizeBytes else -1L
+        // The size the server reported (some catalog sizes are estimates).
+        var totalFromServer = false
 
         Log.d(TAG, "File check for ${model.name}: exists=${modelFile.exists()}, size=${if (modelFile.exists()) modelFile.length() else 0}, expectedSize=$inferredTotalBytes, path=${modelFile.absolutePath}")
 
@@ -388,6 +392,7 @@ class ModelDownloader(
         if (responseCode == 416) {
             connection.disconnect()
             Log.i(TAG, "HTTP 416: File already complete at $downloadedBytes bytes")
+            if (partFile.exists()) finishPartialDownload(partFile, modelFile)
             emit(DownloadStatus(downloadedBytes, downloadedBytes, 0))
             return@flow
         }
@@ -405,12 +410,12 @@ class ModelDownloader(
                 val rangePart = contentRange.substringAfter(' ').substringBefore('/') // e.g. bytes 100-999
                 val start = rangePart.substringBefore('-').toLongOrNull()
                 val total = contentRange.substringAfter('/').toLongOrNull()
-                if (total != null && total > 0) inferredTotalBytes = total
+                if (total != null && total > 0) { inferredTotalBytes = total; totalFromServer = true }
                 if (start != null && start >= 0 && start != downloadedBytes) {
                     Log.w(TAG, "Server resumed at $start but local file is $downloadedBytes. Truncating to $start.")
                     // Truncate local file to server start
-                    if (modelFile.exists()) {
-                        RandomAccessFile(modelFile, "rw").use { raf ->
+                    if (partFile.exists()) {
+                        RandomAccessFile(partFile, "rw").use { raf ->
                             raf.setLength(start)
                         }
                     }
@@ -418,15 +423,16 @@ class ModelDownloader(
                 }
             } else if (contentLength != null && contentLength > 0) {
                 inferredTotalBytes = if (downloadedBytes > 0 && responseCode == 206) downloadedBytes + contentLength else contentLength
+                totalFromServer = true
             }
         } catch (_: Exception) { /* ignore */ }
 
         // If we attempted resume but got 200 (no Range support), restart from 0
         if (downloadedBytes > 0 && responseCode == 200) {
             Log.w(TAG, "Server ignored Range header. Restarting full download and overwriting partial file.")
-            if (modelFile.exists()) modelFile.delete()
-            modelFile.parentFile?.mkdirs()
-            modelFile.createNewFile()
+            if (partFile.exists()) partFile.delete()
+            partFile.parentFile?.mkdirs()
+            partFile.createNewFile()
             downloadedBytes = 0L
             emit(DownloadStatus(0, if (inferredTotalBytes > 0) inferredTotalBytes else 0L, 0))
         }
@@ -440,7 +446,8 @@ class ModelDownloader(
         try {
             connection.inputStream.use { input ->
                 // Open output and position at downloadedBytes
-                RandomAccessFile(modelFile, "rw").use { raf ->
+                partFile.parentFile?.mkdirs()
+                RandomAccessFile(partFile, "rw").use { raf ->
                     raf.seek(downloadedBytes)
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
                     while (true) {
@@ -466,19 +473,18 @@ class ModelDownloader(
                             lastEmitTime = currentTime
                             bytesSinceLastEmit = 0L
                         }
-                        if (inferredTotalBytes > 0 && downloadedBytes >= inferredTotalBytes) {
-                            emit(DownloadStatus(downloadedBytes, inferredTotalBytes, (bytesSinceLastEmit)))
-                            Log.d(TAG, "Final progress ${downloadedBytes}/${inferredTotalBytes} bytes.")
-                            break
-                        }
+                        if (inferredTotalBytes > 0 && downloadedBytes >= inferredTotalBytes) break
                     }
-
-                    // Emit final progress after download completes naturally
-                    val finalTotalBytes = if (inferredTotalBytes > 0) maxOf(inferredTotalBytes, downloadedBytes) else downloadedBytes
-                    emit(DownloadStatus(downloadedBytes, finalTotalBytes, 0))
-                    Log.d(TAG, "Download completed naturally. Final progress ${downloadedBytes}/${finalTotalBytes} bytes.")
                 }
             }
+            // A connection that ended early is not a finished download: it resumes from the .part file next time.
+            if (totalFromServer && downloadedBytes < inferredTotalBytes) {
+                throw java.io.IOException("Download of ${model.name} ended at $downloadedBytes of $inferredTotalBytes bytes")
+            }
+            finishPartialDownload(partFile, modelFile)
+            val finalTotalBytes = if (inferredTotalBytes > 0) maxOf(inferredTotalBytes, downloadedBytes) else downloadedBytes
+            emit(DownloadStatus(downloadedBytes, finalTotalBytes, 0))
+            Log.d(TAG, "Download complete: ${downloadedBytes}/${finalTotalBytes} bytes, saved as ${modelFile.name}")
         } catch (e: Exception) {
             Log.e(TAG, "Download error for ${model.name}: ${e.message}", e)
             throw e
@@ -488,6 +494,12 @@ class ModelDownloader(
 
         Log.i(TAG, "Finished downloading ${model.name}. Total bytes written: $downloadedBytes")
     }.flowOn(Dispatchers.IO)
+
+    /** A finished download takes its model's file name. */
+    private fun finishPartialDownload(partFile: File, modelFile: File) {
+        if (modelFile.exists()) modelFile.delete()
+        if (!partFile.renameTo(modelFile)) throw java.io.IOException("Could not save ${modelFile.name}")
+    }
 
     fun downloadVoiceFile(model: LLMModel, voiceKey: String): Flow<DownloadStatus> = flow {
         if (SupertonicModel.isModel(model.name)) {
@@ -712,184 +724,6 @@ class ModelDownloader(
         val finalTotal = if (totalSize > 0) totalSize else totalDownloaded
         emit(DownloadStatus(totalDownloaded, finalTotal, 0))
         Log.i(TAG, "Completed downloading all $totalFiles files for ${model.name}. final=${finalTotal} downloaded=${totalDownloaded}")
-    }.flowOn(Dispatchers.IO)
-
-    /**
-     * Downloads Stable Diffusion models (ZIP format from HuggingFace)
-     * Downloads ZIP, then extracts to sd_models directory
-     */
-    private fun downloadStableDiffusionModel(model: LLMModel): Flow<DownloadStatus> = flow {
-        Log.i(TAG, "Downloading Stable Diffusion model: ${model.name}")
-
-        // Target directory for extracted model files
-        val sdModelsDir = File(context.filesDir, "sd_models")
-        if (!sdModelsDir.exists()) {
-            sdModelsDir.mkdirs()
-            Log.d(TAG, "Created directory: ${sdModelsDir.absolutePath}")
-        }
-
-        // Model-specific folder for this model
-        val modelTargetDir = File(sdModelsDir, model.name.replace(" ", "_"))
-
-        // Check if model already extracted by searching recursively for unet files
-        val modelType = if (model.name.contains("NPU", ignoreCase = true) ||
-                            model.modelFormat.contains("qnn", ignoreCase = true)) "qnn" else "mnn"
-
-        fun findUnetFile(dir: File, depth: Int = 0): Boolean {
-            if (depth > 6 || !dir.exists() || !dir.isDirectory) return false
-            val files = dir.listFiles() ?: return false
-            for (f in files) {
-                if (f.isFile) {
-                    val name = f.name.lowercase()
-                    if ((modelType == "qnn" && name.contains("unet") && name.endsWith(".bin")) ||
-                        (modelType == "mnn" && name.contains("unet") && name.endsWith(".mnn"))) {
-                        return true
-                    }
-                } else if (f.isDirectory && findUnetFile(f, depth + 1)) {
-                    return true
-                }
-            }
-            return false
-        }
-
-        val modelAlreadyExtracted = modelTargetDir.exists() && findUnetFile(modelTargetDir)
-        Log.i(TAG, "Model type detected: $modelType, checking in: ${modelTargetDir.absolutePath}, exists: $modelAlreadyExtracted")
-
-        if (modelAlreadyExtracted) {
-            Log.i(TAG, "Model already extracted at ${modelTargetDir.absolutePath}")
-            emit(DownloadStatus(model.sizeBytes, model.sizeBytes, 0))
-            return@flow
-        }
-
-        // Download ZIP to a persistent temp location so it survives process death and
-        // the user can resume after killing/restarting the app.
-        val tempDir = File(context.filesDir, "sd_downloads")
-        if (!tempDir.exists()) {
-            tempDir.mkdirs()
-        }
-        val zipFile = File(tempDir, "${model.name.replace(" ", "_")}.zip")
-
-        // Download the ZIP if not already present
-        if (!zipFile.exists() || zipFile.length() < model.sizeBytes * 0.9) {
-            Log.d(TAG, "Downloading ZIP from: ${model.url}")
-
-            // Support resume: if a partial zip exists, request Range header and append to file
-            val existingBytes = if (zipFile.exists()) zipFile.length() else 0L
-
-            val connection = openConnectionWithAuthRedirects(model.url, if (existingBytes > 0) existingBytes else null)
-
-            val responseCode = connection.responseCode
-            val acceptRanges = connection.getHeaderField("Accept-Ranges")
-            val contentRangeHeader = connection.getHeaderField("Content-Range")
-            val contentLengthHeader = connection.getHeaderField("Content-Length")
-            Log.d(TAG, "ZIP download HTTP response: $responseCode, Accept-Ranges=$acceptRanges, Content-Range=$contentRangeHeader, Content-Length=$contentLengthHeader, localZipSize=$existingBytes")
-
-            // Compute total bytes: if server returned 206 with Content-Range/Content-Length, account for existing
-            val totalBytes = when {
-                responseCode == 206 && contentLengthHeader != null -> existingBytes + (contentLengthHeader.toLongOrNull() ?: 0L)
-                connection.contentLengthLong > 0L -> connection.contentLengthLong
-                else -> model.sizeBytes
-            }
-
-            var downloadedBytes = existingBytes
-            var lastEmitTime = System.currentTimeMillis()
-            var bytesSinceLastEmit = 0L
-
-            try {
-                connection.inputStream.use { input ->
-                    // Use RandomAccessFile to append to existing partial file when resuming
-                    RandomAccessFile(zipFile, "rw").use { raf ->
-                        raf.seek(existingBytes)
-                        val buffer = ByteArray(8192)
-                        var bytesRead: Int
-                        while (input.read(buffer).also { bytesRead = it } != -1) {
-                            raf.write(buffer, 0, bytesRead)
-                            downloadedBytes += bytesRead
-                            bytesSinceLastEmit += bytesRead
-
-                            val currentTime = System.currentTimeMillis()
-                            val elapsed = currentTime - lastEmitTime
-                            if (elapsed > 1000) {
-                                val speed = if (elapsed > 0) (bytesSinceLastEmit * 1000 / elapsed) else 0L
-                                // Report download as 90% of total progress (extraction is remaining 10%)
-                                val progressBytes = (downloadedBytes * 0.9).toLong()
-                                emit(DownloadStatus(progressBytes, totalBytes, speed))
-                                lastEmitTime = currentTime
-                                bytesSinceLastEmit = 0L
-                            }
-                        }
-                    }
-                }
-                if (zipFile.length() != downloadedBytes) {
-                    // The file was removed or truncated while downloading (for example by another
-                    // model's cleanup); extracting it would only fail with a confusing error.
-                    throw java.io.IOException("Download of ${model.name} was interrupted: ZIP is ${zipFile.length()} of $downloadedBytes bytes")
-                }
-                Log.i(TAG, "Downloaded ZIP: ${zipFile.length()} bytes")
-                Log.d(TAG, "Post-download zip size: ${zipFile.length()} bytes (path=${zipFile.absolutePath})")
-            } catch (e: Exception) {
-                Log.e(TAG, "Download error: ${e.message}", e)
-                throw e
-            } finally {
-                connection.disconnect()
-            }
-        } else {
-            Log.i(TAG, "Using existing ZIP file: ${zipFile.absolutePath}")
-        }
-
-        // Clean up model folder if it exists (from a previous failed extraction)
-        if (modelTargetDir.exists()) {
-            modelTargetDir.deleteRecursively()
-        }
-        modelTargetDir.mkdirs()
-
-        // Extract the ZIP with progress updates
-        // Reset progress to 0 for extraction phase (separate from download progress)
-        Log.i(TAG, "Extracting model files to ${modelTargetDir.absolutePath}...")
-        emit(DownloadStatus(0, model.sizeBytes, 0, isExtracting = true))
-
-        // Use atomic reference to track progress from callback
-        val extractProgress = java.util.concurrent.atomic.AtomicReference(0f)
-        var extractSuccess = false
-
-        // Run extraction in a separate coroutine so we can poll progress
-        coroutineScope {
-            val extractJob = async(Dispatchers.IO) {
-                com.llmhub.llmhub.utils.ZipExtractor.extractZip(
-                    zipFile = zipFile,
-                    targetDir = modelTargetDir,
-                    onProgress = { progress ->
-                        extractProgress.set(progress)
-                    }
-                )
-            }
-
-            // Poll and emit progress while extraction is running
-            while (!extractJob.isCompleted) {
-                val progress = extractProgress.get()
-                val progressBytes = (progress * model.sizeBytes).toLong()
-                emit(DownloadStatus(progressBytes, model.sizeBytes, 0, isExtracting = true))
-                delay(100)
-            }
-
-            extractSuccess = extractJob.await()
-        }
-
-        if (!extractSuccess) {
-            throw RuntimeException("Failed to extract model ZIP")
-        }
-
-        // Clean up ZIP file
-        try {
-            zipFile.delete()
-            Log.d(TAG, "Cleaned up temporary ZIP file")
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to delete temp ZIP: ${e.message}")
-        }
-
-        // Final emit
-        emit(DownloadStatus(model.sizeBytes, model.sizeBytes, 0))
-        Log.i(TAG, "Completed downloading and extracting ${model.name}")
     }.flowOn(Dispatchers.IO)
 
     /**
@@ -1157,8 +991,15 @@ class ModelDownloader(
         for ((index, fileData) in allFiles.withIndex()) {
             val (fileUrl, fileName) = fileData
             val targetFile = File(modelDir, fileName) // save into model-specific dir
+            // Written into <file>.part and renamed once complete, as single files are (see downloadModel).
+            val partFile = targetFile.partialDownload()
 
-            val existingBytes = if (targetFile.exists()) targetFile.length() else 0L
+            val existingBytes = when {
+                partFile.exists() -> partFile.length()
+                // A finished file, or an older build's partial one under the final name: the server says which.
+                targetFile.exists() -> targetFile.length()
+                else -> 0L
+            }
             Log.d(TAG, "File $fileName: existing=$existingBytes")
 
             var fileTotalBytes = -1L // Unknown initially
@@ -1172,6 +1013,7 @@ class ModelDownloader(
                 // 416 = Range Not Satisfiable (file complete)
                 if (responseCode == 416) {
                     Log.i(TAG, "File $fileName already complete ($existingBytes bytes)")
+                    if (partFile.exists()) finishPartialDownload(partFile, targetFile)
                     cumulativeDownloaded += existingBytes
                     reportedTotalAcrossFiles += existingBytes
                     connection.disconnect()
@@ -1201,14 +1043,15 @@ class ModelDownloader(
 
                  if (responseCode == 200 && existingBytes > 0) {
                      Log.w(TAG, "Server doesn't support resume for $fileName. Restarting.")
-                     targetFile.delete()
-                     targetFile.createNewFile()
+                     partFile.delete()
+                     if (targetFile.exists() && targetFile.length() < fileTotalBytes) targetFile.delete()
                      fileOutputBytes = 0L
                  }
 
                  // If file is already complete (size match), skip
                  if (fileTotalBytes > 0 && fileOutputBytes >= fileTotalBytes) {
                      Log.i(TAG, "File $fileName is complete ($fileOutputBytes/$fileTotalBytes)")
+                     if (partFile.exists()) finishPartialDownload(partFile, targetFile)
                      cumulativeDownloaded += fileOutputBytes
                      connection.disconnect()
                      continue
@@ -1220,8 +1063,10 @@ class ModelDownloader(
                  // Add the partial bytes of current file to cumulative total so resume starts at correct %
                  cumulativeDownloaded += fileOutputBytes
 
+                 // An older build's partial file under the final name carries on as the .part file.
+                 if (!partFile.exists() && targetFile.exists() && fileOutputBytes > 0) targetFile.renameTo(partFile)
                  connection.inputStream.use { input ->
-                     RandomAccessFile(targetFile, "rw").use { raf ->
+                     RandomAccessFile(partFile, "rw").use { raf ->
                          if (append) raf.seek(fileOutputBytes) else raf.setLength(0)
 
                          val buffer = ByteArray(8192)
@@ -1246,6 +1091,11 @@ class ModelDownloader(
                          }
                      }
                  }
+                 // A connection that ended early is not a finished file: it resumes from the .part file next time.
+                 if (fileTotalBytes > 0 && fileOutputBytes < fileTotalBytes) {
+                     throw java.io.IOException("Download of $fileName ended at $fileOutputBytes of $fileTotalBytes bytes")
+                 }
+                 finishPartialDownload(partFile, targetFile)
             } catch (e: Exception) {
                 Log.e(TAG, "Error downloading $fileName", e)
                 throw e

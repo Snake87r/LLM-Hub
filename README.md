@@ -11,7 +11,7 @@
 <table>
   <tr>
     <td valign="center">
-      <a href="https://play.google.com/store/apps/details?id=com.llmhub.llmhub"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="75"></a>
+      <a href="https://github.com/timmyy123/LLM-Hub/releases/tag/android-v1.7.0"><img src="https://play.google.com/intl/en_us/badges/static/images/badges/en_badge_web_generic.png" height="75"></a>
     </td>
     <td valign="center">
       <a href="https://apps.apple.com/au/app/llm-hub/id6762511820"><img src="https://developer.apple.com/app-store/marketing/guidelines/images/badge-download-on-the-app-store.svg" height="50"></a>
@@ -19,17 +19,25 @@
   </tr>
 </table>
 
+### Google Play testing
+
+The old Google Play app has been taken down because of the NSFW models, and Google told me to publish it as a new bundle ID, so I did. Users can join the test NOW as explained in the [announcement](https://github.com/timmyy123/LLM-Hub/discussions/146): join the [Google Group](https://groups.google.com/g/llm-hub), then the [Google Play test](https://play.google.com/apps/testing/app.llmhub).
+
+Old app Premium users' license conversion to the new app is provided on the [website](https://www.llm-hub.app/premium-conversion).
+
+Google Play promo codes become active at midnight Pacific time, so the codes can be redeemed from Dec 19, 2026, 12:00 AM Pacific time (8:00 AM UTC).
+
 ### LLM Hub Desktop
 
-**LLM Hub Desktop 0.1.3** is out: native apps for Windows, macOS and Linux. Chat with local models, run Claude Code and OpenClaw on them, turn prompts into slides and pages, generate images, video and music, and serve OpenAI and Anthropic compatible APIs to your other apps. No account and no cloud. See the [release notes](https://github.com/timmyy123/LLM-Hub/releases/tag/desktop-v0.1.3) for what's new and checksums.
+**LLM Hub Desktop 0.1.4** is out for Windows, macOS and Linux (Windows on Arm stays at 0.1.3): native apps for Windows, macOS and Linux. Chat with local models, run Claude Code and OpenClaw on them, turn prompts into slides and pages, generate images, video and music, and serve OpenAI and Anthropic compatible APIs to your other apps. No account and no cloud. See the [release notes](https://github.com/timmyy123/LLM-Hub/releases/tag/desktop-v0.1.4) for what's new and checksums.
 
 | Download | For |
 |---|---|
-| [macOS](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.3/LLMHub-0.1.3-macos-arm64.dmg) | Mac with Apple silicon, macOS 26 or later. Signed and notarized. |
-| [Windows x64](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.3/LLMHub-0.1.3-win-x64-setup.exe) | Windows 10 (version 2004) or later on an Intel or AMD PC |
+| [macOS](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.4/LLMHub-0.1.4-macos-arm64.dmg) | Mac with Apple silicon, macOS 26 or later. Signed and notarized. |
+| [Windows x64](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.4/LLMHub-0.1.4-win-x64-setup.exe) | Windows 10 (version 2004) or later on an Intel or AMD PC |
 | [Windows on Arm](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.3/LLMHub-0.1.3-win-arm64-setup.exe) | Snapdragon PCs |
-| [Linux .deb](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.3/llmhub_0.1.3_amd64.deb) | Ubuntu 24.04 or later, Debian and their derivatives |
-| [Linux AppImage](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.3/LLMHub-0.1.3-x86_64.AppImage) | Other x64 distributions with GTK 4 and libadwaita 1.4 or later |
+| [Linux .deb](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.4/llmhub_0.1.4_amd64.deb) | Ubuntu 24.04 or later, Debian and their derivatives |
+| [Linux AppImage](https://github.com/timmyy123/LLM-Hub/releases/download/desktop-v0.1.4/LLMHub-0.1.4-x86_64.AppImage) | Other x64 distributions with GTK 4 and libadwaita 1.4 or later |
 
 The Windows installers aren't code signed yet, so Windows may show "Windows protected your PC": click **More info**, then **Run anyway**. Signing is being set up, see the [code signing policy](#code-signing-policy). To build it yourself, see [desktop/README.md](desktop/README.md).
 
@@ -47,12 +55,12 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 
 | Vibe Coder Demo on iOS | Image Generation on Android |
 | :-: | :-: |
-| <img src="vibecode_demo.gif" width="300" style="border-radius:8px;" /> | <img src="android_image_generation_demo.gif" width="300" style="border-radius:8px;" /> |
+| <img src="misc/vibecode_demo.gif" width="300" style="border-radius:8px;" /> | <img src="misc/android_image_generation_demo.gif" width="300" style="border-radius:8px;" /> |
 | Vibe Coder using Gemma 4 model on iPhone (HTML preview) | Stable Diffusion image generation on Android |
 
 | AI Agent Termux Command Execution on Android | Music Generation on iOS |
 | :-: | :-: |
-| <img src="android_agent_termux_demo.gif" width="300" style="border-radius:8px;" /> | <img src="music_generator_demo.gif" width="300" style="border-radius:8px;" /> |
+| <img src="misc/android_agent_termux_demo.gif" width="300" style="border-radius:8px;" /> | <img src="misc/music_generator_demo.gif" width="300" style="border-radius:8px;" /> |
 | Autonomous AI Agent executing Termux shell commands (`ls` list files) with live terminal output on Android | On-device music generation with Magenta Realtime 2 on iPhone |
 
 ## Features
@@ -72,9 +80,9 @@ Free code signing provided by [SignPath.io](https://about.signpath.io), certific
 | **Text to Speech & Voice Cloning** | Android supports Kokoro, multilingual Supertonic 3 with voice-profile import, Pocket TTS with on-device voice cloning, and Phonon |
 | **Image Upscale** | Upscale images up to 4× using AI super-resolution models (RealESRGAN, UltraSharp) with NPU acceleration |
 | **Object Eraser** | Paint over objects to remove them from photos on Android, with MI-GAN (Quick) or LaMa (HD) on the GPU with CPU fallback |
-| **Video Generator** | Generate videos from text prompts or images: LTX-Video on Android (Snapdragon NPU, Vulkan GPU or CPU), Stable Video Diffusion on iOS |
+| **Video Generator** | Generate videos from text prompts or images: LTX-Video and SANA-Video 2B on Android (NPU on Snapdragon, MediaTek Dimensity and Google Tensor, Vulkan GPU or CPU), 1 or 5 seconds, with start, end and keyframe images; Stable Video Diffusion on iOS |
 | **Translator** | Translate text, images (OCR), and audio across 50+ languages - offline |
-| **Transcriber** | Convert speech to text on-device with Whisper, Moonshine, Parakeet, ML Kit or audio-capable Gemma models |
+| **Transcriber** | Convert speech to text on-device with Whisper, Moonshine, Parakeet, Parakeet Ultra, Granite Speech, ML Kit or audio-capable Gemma models, with live transcription while you speak |
 | **Scam Detector** | Analyze messages and images for phishing with risk assessment |
 | **VibeVoice** | Hands-free AI voice chat |
 
@@ -94,8 +102,11 @@ The offline **Transcriber** on Android works with dedicated speech recognition m
 - **Moonshine Tiny** (~30 MB): the fastest and lightest English model, on CPU.
 - **Whisper ACFT Tiny, Base and Small** (English, ~60 to 287 MB): FUTO's Whisper fine-tuned for 10-second windows, so short recordings are not padded to 30 seconds.
 - **NVIDIA Parakeet TDT 0.6B v3**: 25 European languages with automatic language detection. A LiteRT-LM build runs on any device; NPU builds run on Snapdragon 8 Gen 2, 8 Gen 3, 8 Elite and 8 Elite Gen 5, Google Tensor G5 and G6, and MediaTek Dimensity 9400 and 9500.
+- **Parakeet Ultra** (Moondream, ~1.3 GB): Parakeet TDT 0.6B v3 post-trained for higher accuracy, the same 25 languages. Runs on the CPU, on the GPU (float16 encoder), or on the NPU of the same chips as Parakeet.
+- **IBM Granite Speech 5.0 2B** (LiteRT-LM): English, French, German, Spanish, Portuguese and Japanese, with the audio encoder on the GPU; about 2 minutes of audio per message.
 - **Google ML Kit speech recognition** (Basic, and Advanced on recent flagships): the system installs and updates the model, so it uses no app storage.
 - **Gemma-3n and Gemma-4 (E2B and E4B)**: multimodal models with audio input can transcribe too.
+- **Live transcription**: with Parakeet TDT v3, Moonshine or ML Kit, turn on Live in Transcriber or VibeVoice settings and the text appears while you speak.
 
 ### Android Text to Speech & Voice Cloning
 - **Kokoro**: Local speech with downloadable voices managed in Settings.
@@ -113,11 +124,14 @@ Enable **Codex mode** in Vibe Coder's model settings to use the selected on-devi
 Enable **Claude Code mode** in the same settings to run Claude Code in Termux on the selected on-device model instead. It reads and edits project files and runs commands the same way, and does not require an Anthropic account. The requirements and Termux setup are the same; use the in-app **Install Claude Code in Termux** action before starting. Only one of the two modes can be on at a time.
 
 ### Android Video Generation
-The Android Video Generator runs [Lightricks LTX-Video 2B 0.9.8 distilled](https://huggingface.co/Lightricks/LTX-Video) fully on-device, from a text prompt or a starting image, in 8 denoising steps.
-- **Snapdragon NPU**: The transformer and VAE decoder run on the Hexagon NPU as QNN context binaries, one build per Hexagon generation: v69 (8 Gen 1, 8+ Gen 1), v73 (8 Gen 2), v75 (8 Gen 3), v79 (8 Elite), v81 (8 Elite Gen 5) and v85 (8 Elite Gen 6), plus an integer-only v73 build for chips whose NPU has no FP16 (8s Gen 4, 8s Gen 3, 7+ Gen 3, 7 Gen 4). A 25-frame 768x512 clip takes about 25 seconds on a Snapdragon 8 Elite; v69 and v73 chips generate at 512x320. Models: [timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN](https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN).
-- **Other chips**: GGUF models (Q4_0 / Q8_0) run through stable-diffusion.cpp with Vulkan on the GPU, or on the CPU. A 25-frame 512x320 clip takes about 3 minutes on an Exynos 1580 (Galaxy A56) and about 20 minutes on a Tensor G3 (Pixel 8 Pro).
+The Android Video Generator runs two video models fully on-device: [Lightricks LTX-Video 2B 0.9.8 distilled](https://huggingface.co/Lightricks/LTX-Video) in 8 denoising steps, and SANA-Video 2B.
+- **Clip lengths**: LTX-Video makes 1-second (25 frames) and 5-second (121 frames) clips; SANA-Video 2B makes 1-second (17 frames) and 5-second (81 frames) clips. NPU builds have a fixed size and length.
+- **Image input (LTX-Video)**: a start image, an end image and any number of keyframes, each with a strength slider (keyframes also with a frame slider). The images are encoded on the NPU in about a second.
+- **Snapdragon NPU (LTX-Video)**: The transformer and VAE decoder run on the Hexagon NPU as QNN context binaries, one build per Hexagon generation: v69 (8 Gen 1, 8+ Gen 1), v73 (8 Gen 2), v75 (8 Gen 3), v79 (8 Elite), v81 (8 Elite Gen 5) and v85 (8 Elite Gen 6), plus an integer-only v73 build for chips whose NPU has no FP16 (8s Gen 4, 8s Gen 3, 7+ Gen 3, 7 Gen 4). A 25-frame 768x512 clip takes about 25 seconds on a Snapdragon 8 Elite; v69 and v73 chips generate at 512x320. 5-second 512x320 builds cover 8 Gen 1 to 8 Elite Gen 6 (8 Gen 2 with 12 GB of RAM or more); the 8 Elite Gen 5 gets the 5-second build only (121 frames in about 70 seconds on a Galaxy S26 Ultra). Models: [timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN](https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-QNN).
+- **MediaTek and Google Tensor NPU (LiteRT)**: LTX-Video and SANA-Video 2B run on the NPU through LiteRT, compiled per chip. LTX-Video: 1 s and 5 s on Dimensity 9300, 9400, 9500 and Tensor G6, 1 s on Tensor G5. SANA-Video 2B: 1 s and 5 s on Dimensity 9300, 9400, 9500, Tensor G6 and Tensor G5. Tensor G5 builds need Android 17 or later. A 25-frame LTX-Video clip takes about 46 seconds on a Dimensity 9500 (Galaxy Tab S12). Models: [timmyboy26/LTX-Video-2B-0.9.8-distilled-LiteRT-NPU](https://huggingface.co/timmyboy26/LTX-Video-2B-0.9.8-distilled-LiteRT-NPU) and [timmyboy26/SANA-Video-LiteRT-NPU](https://huggingface.co/timmyboy26/SANA-Video-LiteRT-NPU).
+- **Other chips**: LTX-Video GGUF models (Q4_0 / Q8_0) run through stable-diffusion.cpp with Vulkan on the GPU, or on the CPU. A 25-frame 512x320 clip takes about 3 minutes on an Exynos 1580 (Galaxy A56) and about 20 minutes on a Tensor G3 (Pixel 8 Pro).
 - Open **Video Generator**, download a model from the Video Generation tab, and choose the model and backend in the settings sheet. Detailed prompts that describe the subject, action, camera and lighting work best.
-- The scripts that build the NPU models are in [android/tools/ltxv_qnn](android/tools/ltxv_qnn).
+- The scripts that build the NPU models are in [android/tools/ltxv_qnn](android/tools/ltxv_qnn), [android/tools/ltxv_litert](android/tools/ltxv_litert) and [android/tools/sana_litert](android/tools/sana_litert).
 
 ### iOS Live Music Generation
 The iOS Music Generator supports **Live generation** with Magenta Realtime 2: hear audio as it is generated while the app writes it to a local file. Enable **Unlimited duration** to keep generating until you press Stop, or use a fixed duration. Fixed-duration output uses WAV; unlimited sessions use CAF for long recordings.
@@ -130,7 +144,7 @@ The iOS Music Generator supports **Live generation** with Magenta Realtime 2: he
 
 ### Advanced Capabilities
 - GPU and NPU acceleration (Snapdragon Hexagon NPU, LiteRT GPU, OpenCL and Vulkan) with automatic CPU fallback
-- Several on-device engines: LiteRT-LM, MediaPipe, llama.cpp (GGUF) and ONNX Runtime on Android; llama.cpp, Apple Foundation Model and Draw Things on iOS
+- Several on-device engines: LiteRT-LM, MediaPipe, llama.cpp (GGUF), ONNX Runtime and the system's Gemini Nano on Android; llama.cpp, Apple Foundation Model and Draw Things on iOS
 - Vision and audio input with multimodal models
 - Thinking models with their reasoning shown
 - Web search with cited sources
@@ -140,6 +154,21 @@ The iOS Music Generator supports **Live generation** with Magenta Realtime 2: he
 - Import custom models, including GGUF vision models with their projector
 - Direct downloads from Hugging Face, and export of downloaded models
 - 22 language interfaces
+
+### Built-in system models: Apple Intelligence and Gemini Nano
+On phones that come with their own on-device model, LLM Hub uses it as a ready-made chat model, with nothing to download from the app and no app storage used. The system installs the model, keeps it up to date and shares it between apps, and LLM Hub lists it only where the device offers it.
+
+| | iOS: Apple Foundation Model | Android: Gemini Nano |
+|------|------|------|
+| Comes from | Apple Intelligence | Android AICore, through the [ML Kit GenAI Prompt API](https://developers.google.com/ml-kit/genai/prompt/android) |
+| Devices | iPhones with Apple Intelligence turned on (iOS 26 or later) | Phones on Google's [Gemini Nano device list](https://developers.google.com/ml-kit/genai), such as Pixel 9 to 11, Galaxy S25 and S26 and recent flagships from other brands |
+| Setup | Turn on Apple Intelligence in Settings | None: where AICore offers Gemini Nano it shows as ready, and loading it finishes AICore's setup |
+| Input | Text | Text and one image per message |
+| Settings | Temperature and reply length | Top K and Temperature (0 to 1); AICore picks the hardware (the NPU on Snapdragon) |
+| AI Agent | Available as an Agent model | Native function calling: the Agent's tools, MCP tools included, go to Gemini Nano as function declarations and come back as structured calls |
+| Offline | Yes | Yes, once AICore has the model (it downloads only on Wi-Fi). It answers only the app on screen |
+
+Gemini Nano measured on a Galaxy S25 Ultra (Snapdragon 8 Elite, `nano-v4-fast`, 16,384-token input limit): 28.4 tokens/s decoding on the NPU, about 0.5 s to the first token, and Agent tool calls (weather, math, maps) in under 1 s.
 
 ### LLM Hub's patched llama.cpp (Aion, flash streaming, NPU/GPU fixes)
 The apps run their own build of [llama.cpp](https://github.com/ggml-org/llama.cpp) with these fixes, published with
@@ -193,30 +222,28 @@ Prompts were 900 to 1,314 tokens, except rows marked *, which used 25 to 28-toke
 prompts under 32 tokens on the CPU, so those prompt speeds don't show the NPU or GPU.
 
 Quick Start
-1. Download from **Google Play** or the **App Store**, get [LLM Hub Desktop](https://github.com/timmyy123/LLM-Hub/releases/tag/desktop-v0.1.3) for your computer, or build from source
+1. Download from **Google Play** or the **App Store**, get [LLM Hub Desktop](https://github.com/timmyy123/LLM-Hub/releases/tag/desktop-v0.1.4) for your computer, or build from source
 2. Open Settings → Download Models → Download or Import a model
 3. Select a model and start chatting or generating images
 
 
 Technology
-- **Android**: Kotlin + Jetpack Compose (Material 3), [GenieX SDK](https://github.com/qualcomm/GenieX) (for LLM and VLM inference), [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (for ASR)
+- **Android**: Kotlin + Jetpack Compose (Material 3), [llama.cpp](https://github.com/ggml-org/llama.cpp) (for LLM and VLM inference), [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (for ASR), Gemini Nano through the [ML Kit GenAI Prompt API](https://developers.google.com/ml-kit/genai/prompt/android)
 - **iOS**: Swift + SwiftUI, [Run Anywhere SDK](https://github.com/RunanywhereAI/runanywhere-sdks), [Draw Things (MediaGenerationKit)](https://drawthings.ai/), Apple Foundation Model, [whisper.cpp](https://github.com/ggml-org/whisper.cpp) for on-device ASR
-- **LLM & ASR Runtime**: MediaPipe, LiteRT, GenieX SDK (GGUF on Android), whisper.cpp (ASR on Android), Llama.cpp (via [Run Anywhere SDK](https://github.com/RunanywhereAI/runanywhere-sdks) on iOS), whisper.cpp on iOS for transcription
-- **Image & Video Gen**: [Draw Things (MediaGenerationKit)](https://drawthings.ai/) (iOS), Qualcomm QNN (Android), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) with LTX-Video on the Hexagon NPU (QNN), Vulkan or CPU (Android video)
+- **LLM & ASR Runtime**: MediaPipe, LiteRT, llama.cpp (GGUF on Android), whisper.cpp (ASR on Android), Llama.cpp (via [Run Anywhere SDK](https://github.com/RunanywhereAI/runanywhere-sdks) on iOS), whisper.cpp on iOS for transcription
+- **Image & Video Gen**: [Draw Things (MediaGenerationKit)](https://drawthings.ai/) (iOS), Qualcomm QNN (Android), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) with LTX-Video on the Hexagon NPU (QNN), Vulkan or CPU, and LiteRT for LTX-Video and SANA-Video 2B on MediaTek and Google Tensor NPUs (Android video)
 - **Music Gen**: Magenta Realtime 2 with MLX/LiteRT (iOS), SoundGen and Stable Audio 3 with LiteRT, Magenta Realtime 2 with adreno-llms OpenCL (Android)
 - **Media Search**: EmbeddingGemma 2 for local media indexing and video moment retrieval (Android and iOS)
-- **Android TTS**: Kokoro, Supertonic 3 with ONNX Runtime, and PocketTTS.cpp with an NDK/JNI integration for local voice cloning
+- **Android TTS**: Kokoro, Supertonic 3 with ONNX Runtime, Phonon with LiteRT, and PocketTTS.cpp with an NDK/JNI integration for local voice cloning
 - **Android Coding Agent**: Codex app server or Claude Code in Termux, connected to the app's local model through a loopback inference server
 
 
 Acknowledgments
-- [GenieX SDK](https://github.com/qualcomm/GenieX): GGUF model inference support (credit shown in-app About)
 - [llama.cpp](https://github.com/ggml-org/llama.cpp): GGUF inference on Android and iOS (patched build in the releases)
 - [BigMoeOnEdge](https://github.com/Helldez/BigMoeOnEdge): the expert-streaming engine behind flash streaming (Apache-2.0)
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp): On-device ASR/transcription on Android and iOS
 - [Run Anywhere SDK](https://github.com/RunanywhereAI/runanywhere-sdks): iOS model runtime and LLM execution framework
 - [Draw Things](https://drawthings.ai/): iOS image and video generation engine (MediaGenerationKit)
-- [Local Dream](https://github.com/xororz/local-dream): Android image generation and image upscale engine (Stable Diffusion on Snapdragon NPU and CPU)
 - [PocketTTS.cpp](https://github.com/VolgaGerm/PocketTTS.cpp): Android local speech and voice cloning integration
 - [Supertone Supertonic 3](https://huggingface.co/Supertone/supertonic-3): Multilingual on-device TTS and voice presets
 - [Lightricks LTX-Video](https://huggingface.co/Lightricks/LTX-Video): Android video generation model (LTX-Video Open Weights License)

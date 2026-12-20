@@ -1,15 +1,23 @@
 package com.llmhub.llmhub.viewmodels
 
+import com.llmhub.llmhub.data.isLfm3Omni
+
+import com.llmhub.llmhub.data.hasDownloadedVisionProjector
+
+import com.llmhub.llmhub.data.isLfm3Speech
+
 import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.llmhub.llmhub.data.isLiteRtLmGemma4_12B
+import com.llmhub.llmhub.data.defaultLlmBackend
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.ModelAvailabilityProvider
 import com.llmhub.llmhub.inference.InferenceService
 import com.llmhub.llmhub.inference.UnifiedInferenceService
 import com.llmhub.llmhub.utils.AudioConversionUtils
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +39,8 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
     private val inferenceService = (application as com.llmhub.llmhub.LlmHubApplication).inferenceService
     private val prefs = application.getSharedPreferences("transcriber_prefs", android.content.Context.MODE_PRIVATE)
     private val asrService = com.llmhub.llmhub.inference.SpeechRecognitionService(application)
+    /** LFM3 Audio / Omni write the audio down in their own speech recognition mode (llmhub_voice.h). */
+    private var speechSession: com.llmhub.llmhub.inference.LlamaCppVoiceSession? = null
     private val asrMutex = Mutex()
     
     // Model selection state
@@ -40,8 +50,8 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
     private val _selectedModel = MutableStateFlow<LLMModel?>(null)
     val selectedModel: StateFlow<LLMModel?> = _selectedModel.asStateFlow()
     
-    private val _selectedBackend = MutableStateFlow(LlmInference.Backend.GPU)
-    val selectedBackend: StateFlow<LlmInference.Backend> = _selectedBackend.asStateFlow()
+    private val _selectedBackend = MutableStateFlow(LlmBackend.CPU)
+    val selectedBackend: StateFlow<LlmBackend> = _selectedBackend.asStateFlow()
 
     // Optional selected NPU device id when user chooses NPU for GGUF
     private val _selectedNpuDeviceId = MutableStateFlow<String?>(null)
@@ -82,6 +92,17 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
 
     /** Transcribe while recording (models where [com.llmhub.llmhub.data.AsrModels.supportsLive]). */
     private val _liveEnabled = MutableStateFlow(prefs.getBoolean("live_transcription", false))
+
+    /**
+     * The live switch is saved per model, like every other model setting. LFM3 Audio starts on; a speech recognizer
+     * starts from the switch that used to be shared by all models ("live_transcription"), so nobody's choice changes.
+     */
+    private fun liveSettingKey(model: LLMModel?) = "live_transcription_${model?.name.orEmpty()}"
+    private fun liveDefault(model: LLMModel?) =
+        if (model?.isLfm3Speech() == true) true else prefs.getBoolean("live_transcription", false)
+    private fun restoreLive(model: LLMModel?) {
+        _liveEnabled.value = prefs.getBoolean(liveSettingKey(model), liveDefault(model))
+    }
     val liveEnabled: StateFlow<Boolean> = _liveEnabled.asStateFlow()
     private var live: com.llmhub.llmhub.inference.LiveTranscription? = null
     
@@ -94,7 +115,10 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch {
             val context = getApplication<Application>()
             val allModels = ModelAvailabilityProvider.loadAvailableModels(context, includeAsr = true)
-            val audioModels = allModels.filter { it.supportsAudio && it.category != "tts" }
+            // LFM3 Audio / Omni hear only through their projector (the vision toggle's check).
+            val audioModels = allModels.filter {
+                it.supportsAudio && it.category != "tts" && (!it.isLfm3Speech() || it.hasDownloadedVisionProjector(context))
+            }
             _availableModels.value = audioModels
 
             // restore selected model by name
@@ -106,15 +130,28 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
             if (audioModels.isNotEmpty() && _selectedModel.value == null) {
                 _selectedModel.value = audioModels.first()
             }
+            _selectedModel.value?.let { restoreBackendFor(it) }
+            restoreLive(_selectedModel.value)
         }
     }
-    private fun loadSavedSettings() {
-        val savedBackendName = prefs.getString("selected_backend", LlmInference.Backend.GPU.name)
-        _selectedBackend.value = try {
-            LlmInference.Backend.valueOf(savedBackendName ?: LlmInference.Backend.GPU.name)
-        } catch (_: IllegalArgumentException) {
-            LlmInference.Backend.GPU
+
+    /**
+     * The backend and NPU device this feature last used with [model] (saved per model: one model's choice never applies
+     * to another), else the model's default.
+     */
+    private fun restoreBackendFor(model: LLMModel) {
+        val saved = prefs.getString("selected_backend_${model.name}", null)?.let { runCatching { LlmBackend.valueOf(it) }.getOrNull() }
+        _selectedBackend.value = when {
+            model.isLiteRtLmGemma4_12B() -> LlmBackend.GPU
+            !DeviceInfo.offersGpu(model) -> LlmBackend.CPU
+            saved != null -> saved
+            else -> model.defaultLlmBackend()
         }
+        _selectedNpuDeviceId.value = if (_selectedBackend.value == LlmBackend.GPU && !model.isLiteRtLmGemma4_12B())
+            prefs.getString("selected_npu_device_id_${model.name}", null) else null
+    }
+
+    private fun loadSavedSettings() {
         val defaultAsrBackend = if (DeviceInfo.isQualcommNpuSupported()) WhisperBackend.NPU else WhisperBackend.CPU
         val savedAsrBackendName = prefs.getString("selected_asr_backend", defaultAsrBackend.name)
         _selectedAsrBackend.value = try {
@@ -126,7 +163,10 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
     private fun saveSettings() {
         prefs.edit().apply {
             putString("selected_model_name", _selectedModel.value?.name)
-            putString("selected_backend", _selectedBackend.value.name)
+            _selectedModel.value?.name?.let { name ->
+                putString("selected_backend_$name", _selectedBackend.value.name)
+                putString("selected_npu_device_id_$name", _selectedNpuDeviceId.value)
+            }
             putString("selected_asr_backend", _selectedAsrBackend.value.name)
             apply()
         }
@@ -139,10 +179,12 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         _selectedModel.value = model
+        restoreBackendFor(model)
+        restoreLive(model)
         saveSettings()
     }
     
-    fun selectBackend(backend: LlmInference.Backend, deviceId: String? = null) {
+    fun selectBackend(backend: LlmBackend, deviceId: String? = null) {
         if (_isModelLoaded.value) unloadModel()
         _selectedBackend.value = backend
         _selectedNpuDeviceId.value = deviceId
@@ -151,7 +193,7 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
 
     fun setLiveEnabled(enabled: Boolean) {
         _liveEnabled.value = enabled
-        prefs.edit().putBoolean("live_transcription", enabled).apply()
+        prefs.edit().putBoolean(liveSettingKey(_selectedModel.value), enabled).apply()
     }
 
     /**
@@ -161,12 +203,28 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
     fun startLive(): Boolean {
         live?.cancel()
         live = null
-        if (!_liveEnabled.value || !_isModelLoaded.value || !com.llmhub.llmhub.data.AsrModels.supportsLive(_selectedModel.value)) return false
+        if (!_liveEnabled.value || !_isModelLoaded.value || !supportsLive(_selectedModel.value)) return false
         transcribeJob?.cancel()
         _transcriptionText.value = ""
-        live = asrService.startLive { text -> _transcriptionText.value = text } ?: return false
+        val session = speechSession
+        live = if (session != null) {
+            // LFM3 Audio's LiveASR: each piece of text adds to what is shown.
+            session.startLiveTranscription(viewModelScope) { piece -> _transcriptionText.value += piece }
+        } else {
+            asrService.startLive { text -> _transcriptionText.value = text } ?: return false
+        }
         return true
     }
+
+    /**
+     * Models that transcribe while recording: the live speech recognizers, and LFM3 Audio (LiveASR, English). LFM3
+     * Omni has no live mode: it writes the recording down after it stops.
+     */
+    /** The longest recording of the loaded LFM3 speech model (lfm3AudioLimitMs), from the context it was loaded with. */
+    fun lfm3RecordLimitMs(): Long = com.llmhub.llmhub.data.lfm3AudioLimitMs(inferenceService.getLoadedContextSize())
+
+    fun supportsLive(model: LLMModel?): Boolean =
+        com.llmhub.llmhub.data.AsrModels.supportsLive(model) || (model != null && model.isLfm3Speech() && !model.isLfm3Omni())
 
     /** Microphone audio (16 kHz mono PCM16) for the live transcription, from the recording thread. */
     fun feedLive(pcm16Bytes: ByteArray) {
@@ -231,6 +289,11 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
         if (_isLoadingModel.value || _isModelLoaded.value) {
             return
         }
+        if (model.isLfm3Speech() && !model.hasDownloadedVisionProjector(getApplication())) {
+            // No projector yet (the vision toggle's check): it can't hear or speak, so it doesn't load.
+            _loadError.value = getApplication<Application>().getString(com.llmhub.llmhub.R.string.voice_model_needs_projector, model.name)
+            return
+        }
         
         viewModelScope.launch {
             _isLoadingModel.value = true
@@ -248,6 +311,13 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
                     // Load model with audio modality enabled
                     (inferenceService as? UnifiedInferenceService)?.setAgentToolsEnabled(false)
                     inferenceService.setGenerationParameters(null, null, null, null, enableThinking = if (model.name.contains("Gemma-4", ignoreCase = true)) false else null)
+                    com.llmhub.llmhub.data.ModelPreferences.activeScope = com.llmhub.llmhub.data.ConfigScope.TRANSCRIBER
+                    if (model.isLfm3Speech()) {
+                        // Room for a long recording: the whole clip goes in at once (about 12.5 positions a second),
+                        // 8K is about 10 minutes.
+                        inferenceService.setGenerationParameters(null, null, null, null, enableThinking = null,
+                            contextWindow = minOf(model.contextWindowSize, 8192))
+                    }
                     inferenceService.loadModel(
                         model = model,
                         preferredBackend = _selectedBackend.value,
@@ -255,6 +325,10 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
                         disableAudio = false,  // Enable audio
                         deviceId = _selectedNpuDeviceId.value
                     )
+                    if (model.isLfm3Speech()) {
+                        speechSession = (inferenceService as? UnifiedInferenceService)?.openVoiceSession("")
+                            ?: throw Exception(getApplication<Application>().getString(com.llmhub.llmhub.R.string.voice_model_needs_projector, model.name))
+                    }
                     _isModelLoaded.value = true
                 }
             } catch (e: Exception) {
@@ -274,6 +348,8 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
                 asrMutex.withLock {
                     asrService.release()
                 }
+                speechSession?.let { it.stop(); it.close() }
+                speechSession = null
                 inferenceService.unloadModel()
                 _isModelLoaded.value = false
             } catch (e: Exception) {
@@ -283,6 +359,7 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
     }
     
     fun cancelTranscription() {
+        speechSession?.stop()
         transcribeJob?.cancel()
         transcribeJob = null
         _isTranscribing.value = false
@@ -319,6 +396,13 @@ class TranscriberViewModel(application: Application) : AndroidViewModel(applicat
                     } else {
                         throw Exception("ASR Transcription returned empty result")
                     }
+                } else if (speechSession != null) {
+                    // LFM3 Audio / Omni: the whole recording, with the ASR prompt LiquidAI documents; the text shows
+                    // as the model writes it.
+                    val pcm = AudioConversionUtils.float32WavToFloats(audioBytes)
+                    speechSession!!.transcribe(pcm) { piece -> _transcriptionText.value += piece }
+                        ?: throw Exception("Transcription failed")
+                    _transcriptionText.value = _transcriptionText.value.trim()
                 } else {
                     val prompt = """You are a professional transcriber.
 Transcribe the audio content exactly as spoken.
@@ -355,13 +439,6 @@ Do not add any commentary or explanations.""".trimIndent()
                 _isTranscribing.value = asrMutex.isLocked
             }
         }
-    }
-    
-    fun clearTranscription() {
-        _transcriptionText.value = ""
-        _audioUri.value = null
-        _audioData.value = null
-        _transcriptionHistory.value = emptyList()
     }
 
     private suspend fun readAudioBytes(uri: Uri): ByteArray? {

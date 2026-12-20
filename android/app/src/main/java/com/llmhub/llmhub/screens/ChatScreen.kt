@@ -1,5 +1,6 @@
 package com.llmhub.llmhub.screens
 
+
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -10,20 +11,17 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import kotlinx.coroutines.flow.first
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +86,23 @@ fun ChatScreen(
         factory = viewModelFactory
     )
     val context = LocalContext.current
+    // ML Kit speech recognition for the input box's mic when the model takes no audio itself: the best recognizer
+    // the system has ready (advanced, then basic), checked once; loaded on the first dictation.
+    var dictationModel by remember { mutableStateOf<com.llmhub.llmhub.data.LLMModel?>(null) }
+    LaunchedEffect(Unit) {
+        // Settings > AI Chat Dictation Model: the chosen ML Kit recognizer when it is ready, else the best one ready.
+        val chosen = com.llmhub.llmhub.data.ThemePreferences(context).dictationModel.first()
+            ?.let { name -> com.llmhub.llmhub.data.ModelData.models.firstOrNull { it.name == name && com.llmhub.llmhub.data.AsrModels.isMlKit(it) } }
+        val mlKitReady: suspend (com.llmhub.llmhub.data.LLMModel) -> Boolean = { model ->
+            runCatching { com.llmhub.llmhub.inference.MlKitAsrEngine.status(model) }.getOrNull() ==
+                com.google.mlkit.genai.common.FeatureStatus.AVAILABLE
+        }
+        dictationModel = chosen?.takeIf { mlKitReady(it) } ?: listOf(com.llmhub.llmhub.data.AsrModels.MLKIT_ADVANCED_NAME, com.llmhub.llmhub.data.AsrModels.MLKIT_BASIC_NAME)
+            .mapNotNull { name -> com.llmhub.llmhub.data.ModelData.models.firstOrNull { it.name == name } }
+            .firstOrNull { mlKitReady(it) }
+    }
+    val dictation = remember { com.llmhub.llmhub.inference.SpeechRecognitionService(context) }
+    DisposableEffect(Unit) { onDispose { dictation.release() } }
     val coroutineScope = rememberCoroutineScope()
 
     val messages by viewModel.messages.collectAsState()
@@ -140,6 +155,12 @@ fun ChatScreen(
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(0)
         }
+    }
+
+    // Debug screenshot mock mode: the mock prompt and reply follow the language the screen is drawn in.
+    if (com.llmhub.llmhub.debug.ScreenshotHooks.mockActive()) {
+        val screenLanguage = com.llmhub.llmhub.debug.ScreenshotHooks.screenLanguage()
+        LaunchedEffect(screenLanguage) { viewModel.showScreenshotMockLanguage(screenLanguage) }
     }
 
     // Initialize chat - only run once per chatId or when context changes
@@ -359,7 +380,8 @@ fun ChatScreen(
                                 WelcomeMessage(
                                     currentModel = selectedModel?.name ?: currentChat?.modelName,
                                     onNavigateToModels = onNavigateToModels,
-                                    hasDownloadedModels = viewModel.hasDownloadedModels()
+                                    // The collected list, so the message updates once the models have loaded.
+                                    hasDownloadedModels = availableModels.isNotEmpty()
                                 )
                             }
                         }
@@ -433,7 +455,15 @@ fun ChatScreen(
                     enabled = currentChat != null,
                     supportsAttachments = true, // Enable attachments for all models
                     supportsVision = viewModel.currentModelSupportsVision(), // Only show images for vision models
+                    supportsVideo = viewModel.currentModelSupportsVideo(),
                     supportsAudio = viewModel.currentModelSupportsAudio(), // Only show audio for audio models
+                    modelAudioMaxMs = viewModel.modelAudioLimitMs(),
+                    dictationAvailable = dictationModel != null,
+                    startDictation = { onText ->
+                        val model = dictationModel
+                        if (model == null || (!dictation.isLoaded && !dictation.loadModel(model))) null
+                        else dictation.startLive(onText)
+                    },
                     isLoading = isLoading,
                     onCancelGeneration = if (isLoading) {
                         { viewModel.stopGeneration() }
@@ -595,108 +625,6 @@ private fun TypingIndicator() {
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-    }
-}
-
-@Composable
-private fun ModelLoadingIndicator(modelName: String) {
-    // Smooth breathing effect (scale only). No transparency or icon rotation.
-    val infiniteTransition = rememberInfiniteTransition(label = "ModelLoadingAnimations")
-
-    val scale by infiniteTransition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.04f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = EaseInOutSine),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "ModelLoadingBreathScale"
-    )
-    
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Surface(
-            modifier = Modifier
-                .widthIn(max = 600.dp)
-                .fillMaxWidth()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                },
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.primaryContainer,
-            tonalElevation = 4.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Model icon with background and rotation animation
-                Surface(
-                    modifier = Modifier.size(48.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.primary,
-                    tonalElevation = 8.dp
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(MaterialTheme.shapes.medium),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(R.mipmap.ic_launcher_foreground),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .size(52.dp)
-                                .scale(1.6f),
-                            tint = Color.Unspecified
-                        )
-                    }
-                }
-                
-                Spacer(modifier = Modifier.height(12.dp))
-                
-                // Loading text with model name
-                Text(
-                    text = stringResource(R.string.loading_model_format, modelName.take(30) + if (modelName.length > 30) "..." else ""),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                
-                Spacer(modifier = Modifier.height(4.dp))
-                
-                Text(
-                    text = stringResource(R.string.please_wait_model_initialize),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                )
-                
-                Spacer(modifier = Modifier.height(16.dp))
-                
-                // Animated progress indicator
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        strokeWidth = 2.5.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(
-                        text = stringResource(R.string.initializing_neural_network),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                    )
-                }
-            }
         }
     }
 }

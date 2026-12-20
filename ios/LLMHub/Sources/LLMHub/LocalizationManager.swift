@@ -3,6 +3,7 @@ import SwiftUI
 import AVFoundation
 import NaturalLanguage
 import os
+import QuartzCore
 
 private final class LocalizationBundleProbe {}
 
@@ -11,26 +12,42 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
     case systemDefault = "system"
     case english = "en"
     case arabic = "ar"
+    case bulgarian = "bg"
+    case czech = "cs"
     case danish = "da"
     case german = "de"
+    case greek = "el"
     case spanish = "es"
     case persian = "fa"
+    case finnish = "fi"
+    case filipino = "fil"
     case french = "fr"
     case hebrew = "he"
     case hindi = "hi"
+    case hungarian = "hu"
     case indonesian = "id"
     case italian = "it"
     case japanese = "ja"
+    case georgian = "ka"
+    case kazakh = "kk"
     case korean = "ko"
+    case malay = "ms"
+    case norwegian = "nb"
     case dutch = "nl"
     case polish = "pl"
     case portuguese = "pt"
+    case portuguesePortugal = "pt-PT"
+    case romanian = "ro"
     case russian = "ru"
+    case slovak = "sk"
+    case swedish = "sv"
     case thai = "th"
     case turkish = "tr"
     case ukrainian = "uk"
+    case urdu = "ur"
     case vietnamese = "vi"
     case chineseTraditional = "zh-TW"
+    case chineseSimplified = "zh-Hans"
 
     var id: String { rawValue }
 
@@ -58,13 +75,29 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
         case .turkish: return "language_turkish"
         case .ukrainian: return "language_ukrainian"
         case .vietnamese: return "language_vietnamese"
+        case .chineseSimplified: return "language_chinese_simplified"
         case .chineseTraditional: return "language_chinese"
+        case .czech: return "language_czech"
+        case .hungarian: return "language_hungarian"
+        case .romanian: return "language_romanian"
+        case .malay: return "language_malay"
+        case .filipino: return "language_filipino"
+        case .swedish: return "language_swedish"
+        case .kazakh: return "language_kazakh"
+        case .greek: return "language_greek"
+        case .norwegian: return "language_norwegian"
+        case .bulgarian: return "language_bulgarian"
+        case .georgian: return "language_georgian"
+        case .finnish: return "language_finnish"
+        case .urdu: return "language_urdu"
+        case .slovak: return "language_slovak"
+        case .portuguesePortugal: return "language_portuguese_portugal"
         }
     }
 
     var isRTL: Bool {
         switch self {
-        case .arabic, .persian, .hebrew: return true
+        case .arabic, .persian, .hebrew, .urdu: return true
         default: return false
         }
     }
@@ -84,21 +117,6 @@ enum AppTheme: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    var displayNameKey: String {
-        switch self {
-        case .light: return "theme_light"
-        case .dark: return "theme_dark"
-        case .system: return "theme_system"
-        }
-    }
-
-    var colorScheme: ColorScheme? {
-        switch self {
-        case .light: return .light
-        case .dark: return .dark
-        case .system: return nil
-        }
-    }
 }
 
 // MARK: - Settings Store
@@ -124,8 +142,6 @@ final class AppSettings: ObservableObject {
     @Published var selectedEmbeddingModelId: String? {
         didSet { UserDefaults.standard.set(selectedEmbeddingModelId, forKey: "selected_embedding_model_id") }
     }
-    /// RAG is enabled when an embedding model is selected (no separate toggle, mirrors Android).
-    var ragEnabled: Bool { selectedEmbeddingModelId != nil }
     @Published var memoryEnabled: Bool {
         didSet { UserDefaults.standard.set(memoryEnabled, forKey: "memory_enabled") }
     }
@@ -159,7 +175,21 @@ final class AppSettings: ObservableObject {
     private var activeLocalizationCode: String {
         if selectedLanguage == .systemDefault {
             let preferred = Locale.preferredLanguages.first ?? "en"
-            return preferred.components(separatedBy: "-").first ?? "en"
+            let language = preferred.components(separatedBy: "-").first ?? "en"
+            // Traditional Chinese by script or region (zh-Hant-TW, zh-HK, ...); other Chinese is Simplified.
+            if language == "zh" {
+                let parts = Set(preferred.components(separatedBy: "-"))
+                return parts.isDisjoint(with: ["Hant", "TW", "HK", "MO"]) ? "zh-Hans" : "zh-TW"
+            }
+            if language == "pt" {
+                let parts = Set(preferred.components(separatedBy: "-"))
+                return parts.isDisjoint(with: ["PT", "AO", "MZ", "CV", "GW", "ST", "TL"]) ? "pt" : "pt-PT"
+            }
+            switch language {
+            case "no", "nn": return "nb"
+            case "tl": return "fil"
+            default: return language
+            }
         }
         return selectedLanguage.rawValue
     }
@@ -198,6 +228,28 @@ final class AppSettings: ObservableObject {
     }
 }
 
+/// The start time and length of the word the system voice is saying, readable from any thread.
+final class TtsWordPulse: @unchecked Sendable {
+    private let lock = NSLock()
+    private var at: CFTimeInterval = 0
+    private var length = 0
+
+    func mark(length: Int) {
+        lock.lock(); defer { lock.unlock() }
+        at = CACurrentMediaTime()
+        self.length = length
+    }
+
+    /// Loudness-like envelope (0..1) of the current word: a lift at each word that fades out.
+    func envelope() -> Float {
+        lock.lock(); let at = self.at; let length = self.length; lock.unlock()
+        let age = CACurrentMediaTime() - at
+        guard age >= 0, age < 1.5 else { return 0 }
+        let size = 0.55 + 0.45 * min(1, Double(length) / 8)
+        return Float(exp(-age / 0.22) * size)
+    }
+}
+
 @MainActor
 final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     static let shared = OnDeviceTtsManager()
@@ -206,6 +258,11 @@ final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerD
     @Published private(set) var currentKey: String?
 
     private let synthesizer = AVSpeechSynthesizer()
+    /// VibeVoice keeps the microphone open while the reply plays (hands-free barge-in) and owns the
+    /// audio session then; switching it to playback-only would cut the microphone off.
+    var keepsRecordingSession = false
+    /// When the latest word started playing, for visuals that follow the voice (VibeVoice's orb).
+    nonisolated static let wordPulse = TtsWordPulse()
     /// Streaming token buffer — mirrors Android TtsService.textBuffer.
     private var streamingBuffer = ""
     private static let sentenceDelimiters: Set<Character> = [".", "!", "?", "。", "！", "？"]
@@ -232,8 +289,10 @@ final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerD
         let fallback = fallbackLanguage
         Task { @MainActor [weak self, cleaned, fallback] in
             guard let self = self else { return }
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
-            try? AVAudioSession.sharedInstance().setActive(true)
+            if !self.keepsRecordingSession {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
+                try? AVAudioSession.sharedInstance().setActive(true)
+            }
             let utterance = AVSpeechUtterance(string: cleaned)
             utterance.voice = self.bestVoice(for: cleaned, fallbackLanguage: fallback)
             utterance.rate = AVSpeechUtteranceDefaultSpeechRate
@@ -251,8 +310,10 @@ final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerD
 
         // Activate audio session on first token
         if !isSpeaking && streamingBuffer.isEmpty {
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
-            try? AVAudioSession.sharedInstance().setActive(true)
+            if !keepsRecordingSession {
+                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: .duckOthers)
+                try? AVAudioSession.sharedInstance().setActive(true)
+            }
             currentKey = key
             isSpeaking = true
             activeUtterancesCount = 0
@@ -281,7 +342,7 @@ final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerD
     }
 
     /// Speak any leftover text in the buffer after generation finishes.
-    func flushStreamingBuffer(fallbackLanguage: AppLanguage, key: String?) {
+    func flushStreamingBuffer(fallbackLanguage: AppLanguage) {
         let remaining = streamingBuffer.trimmingCharacters(in: .whitespacesAndNewlines)
         streamingBuffer = ""
         guard !remaining.isEmpty else { return }
@@ -340,6 +401,10 @@ final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerD
                 self.activeUtterancesCount = 0
             }
         }
+    }
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString characterRange: NSRange, utterance: AVSpeechUtterance) {
+        Self.wordPulse.mark(length: characterRange.length)
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
@@ -403,7 +468,7 @@ final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerD
         case .polish:
             return ["pl-PL", "pl"]
         case .portuguese:
-            return ["pt-BR", "pt-PT", "pt"]
+            return ["pt-BR", "pt"]
         case .russian:
             return ["ru-RU", "ru"]
         case .thai:
@@ -414,8 +479,40 @@ final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerD
             return ["uk-UA", "uk"]
         case .vietnamese:
             return ["vi-VN", "vi"]
+        case .chineseSimplified:
+            return ["zh-CN", "zh-Hans", "zh"]
         case .chineseTraditional:
             return ["zh-TW", "zh-HK", "zh-Hant", "zh-Hant-TW"]
+        case .czech:
+            return ["cs-CZ", "cs"]
+        case .hungarian:
+            return ["hu-HU", "hu"]
+        case .romanian:
+            return ["ro-RO", "ro"]
+        case .malay:
+            return ["ms-MY", "ms"]
+        case .filipino:
+            return ["fil-PH", "fil"]
+        case .swedish:
+            return ["sv-SE", "sv"]
+        case .kazakh:
+            return ["kk-KZ", "kk"]
+        case .greek:
+            return ["el-GR", "el"]
+        case .norwegian:
+            return ["nb-NO", "no-NO", "nb", "no"]
+        case .bulgarian:
+            return ["bg-BG", "bg"]
+        case .georgian:
+            return ["ka-GE", "ka"]
+        case .finnish:
+            return ["fi-FI", "fi"]
+        case .urdu:
+            return ["ur-PK", "ur-IN", "ur"]
+        case .slovak:
+            return ["sk-SK", "sk"]
+        case .portuguesePortugal:
+            return ["pt-PT", "pt"]
         }
     }
 
@@ -461,7 +558,7 @@ final class OnDeviceTtsManager: NSObject, ObservableObject, AVSpeechSynthesizerD
         case .traditionalChinese:
             return ["zh-TW", "zh-HK", "zh-Hant"]
         case .simplifiedChinese:
-            return []
+            return ["zh-CN", "zh"]
         default:
             let raw = dominantLanguage.rawValue
             return raw.isEmpty ? [] : [raw]

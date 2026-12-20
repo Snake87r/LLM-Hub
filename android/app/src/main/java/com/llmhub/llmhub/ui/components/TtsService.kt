@@ -42,8 +42,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Collections
 import java.util.Locale
-import java.util.EnumSet
-import ai.onnxruntime.providers.NNAPIFlags
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.LinkedBlockingQueue
 
@@ -52,7 +50,31 @@ import java.util.concurrent.LinkedBlockingQueue
  * Supports streaming TTS with sentence buffering for smooth playback.
  * Integrates system default TTS with custom ONNX-based Kokoro models.
  */
-class TtsService(private val context: Context, private val isTranslationFeature: Boolean = false) {
+/**
+ * @param voiceCall Plays speech as call audio. A live voice chat sets this (with the device in
+ * communication mode) so the device's echo canceller removes the reply from the microphone.
+ */
+class TtsService(
+    private val context: Context,
+    private val isTranslationFeature: Boolean = false,
+    voiceCall: Boolean = false,
+) : ReplyVoice {
+    private var playbackAttributes: AudioAttributes = attributesFor(voiceCall)
+
+    /** Takes effect from the next sentence. */
+    override var voiceCall: Boolean = voiceCall
+        set(value) {
+            if (field == value) return
+            field = value
+            playbackAttributes = attributesFor(value)
+            if (isInitialized) tts?.setAudioAttributes(playbackAttributes)
+        }
+
+    private fun attributesFor(voiceCall: Boolean): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(if (voiceCall) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+        .build()
+
 
     private var tts: TextToSpeech? = null
     private var ortEnvironment: OrtEnvironment? = null
@@ -74,7 +96,7 @@ class TtsService(private val context: Context, private val isTranslationFeature:
     private var currentModelDir: File? = null
 
     private val _isSpeaking = MutableStateFlow(false)
-    val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
+    override val isSpeaking: StateFlow<Boolean> = _isSpeaking.asStateFlow()
 
     private val _currentText = MutableStateFlow("")
     val currentText: StateFlow<String> = _currentText.asStateFlow()
@@ -101,7 +123,7 @@ class TtsService(private val context: Context, private val isTranslationFeature:
     // a dedicated playback coroutine drains it — zero file I/O, no MediaPlayer prepare latency.
     // Sentinel null signals end-of-stream so playback coroutine can exit cleanly.
     private val pcmQueue = LinkedBlockingQueue<ShortArray?>()
-    private var audioTrack: AudioTrack? = null
+    @Volatile private var audioTrack: AudioTrack? = null
     private var playbackJob: Job? = null
     private var playbackEndTimeMs = 0L
     private var delayJob: Job? = null
@@ -170,7 +192,8 @@ class TtsService(private val context: Context, private val isTranslationFeature:
                     if (SupertonicModel.isModel(model) || model == PocketTtsModel.NAME) listOf(model, "cpu", "")
                     // Voices are packaged in the bundle and read per sentence: no reload on a voice change.
                     else if (LiteRtTtsModel.isModel(model)) listOf(model, if (LiteRtTtsModel.supportsGpu(model)) device else "cpu", "")
-                    else listOf(model, device, voice)
+                    // ONNX Kokoro always runs on the CPU, so the device setting doesn't reload it.
+                    else listOf(model, "cpu", voice)
                 }.distinctUntilChanged().collectLatest { settings ->
                     isInitialized = false
                     isCustomTts = false
@@ -288,54 +311,17 @@ class TtsService(private val context: Context, private val isTranslationFeature:
                     withContext(Dispatchers.IO) {
                         val env = OrtEnvironment.getEnvironment()
                         val cpuCount = Runtime.getRuntime().availableProcessors()
-                        val useGpu = selectedDevice.lowercase() == "gpu"
-
-                        val opts = if (useGpu) {
-                            try {
-                                OrtSession.SessionOptions().apply {
-                                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                                    setIntraOpNumThreads(cpuCount)
-                                    try { addConfigEntry("ep.nnapi.partitioning_stop_ops", "") } catch (_: Exception) { }
-                                    addConfigEntry("session.disable_cpu_ep_fallback", "1")
-                                    addNnapi(EnumSet.of(NNAPIFlags.USE_FP16, NNAPIFlags.CPU_DISABLED))
-                                }
-                            } catch (e: Exception) {
-                                Log.w(TAG, "TTS NNAPI-only options build failed: $e, falling back to NNAPI+CPU")
-                                OrtSession.SessionOptions().apply {
-                                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                                    setIntraOpNumThreads(cpuCount)
-                                    try { addConfigEntry("ep.nnapi.partitioning_stop_ops", "") } catch (_: Exception) { }
-                                    addNnapi(EnumSet.of(NNAPIFlags.USE_FP16, NNAPIFlags.CPU_DISABLED))
-                                    addCPU(true)
-                                }
-                            }
-                        } else {
-                            OrtSession.SessionOptions().apply {
-                                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                                setIntraOpNumThreads(cpuCount)
-                                setInterOpNumThreads(cpuCount)
-                            }
+                        // ONNX Kokoro runs on the CPU: NNAPI rejects the model (AddNnapiSplit on a 256-wide split) on
+                        // ONNX Runtime 1.24 and 1.32, so a GPU option only ever fell back to the CPU.
+                        val opts = OrtSession.SessionOptions().apply {
+                            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                            setIntraOpNumThreads(cpuCount)
+                            setInterOpNumThreads(cpuCount)
                         }
 
                         ortEnvironment = env
-                        var session: OrtSession? = null
-                        try {
-                            session = env.createSession(modelFile.absolutePath, opts)
-                            Log.i(TAG, "ONNX TTS session created successfully (useGpu=$useGpu)")
-                        } catch (e: Exception) {
-                            if (useGpu) {
-                                Log.w(TAG, "Failed to create NNAPI session, falling back to CPU session: ${e.message}")
-                                val cpuOpts = OrtSession.SessionOptions().apply {
-                                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-                                    setIntraOpNumThreads(cpuCount)
-                                    setInterOpNumThreads(cpuCount)
-                                }
-                                session = env.createSession(modelFile.absolutePath, cpuOpts)
-                                Log.i(TAG, "ONNX TTS session created successfully with CPU fallback")
-                            } else {
-                                throw e
-                            }
-                        }
+                        val session = env.createSession(modelFile.absolutePath, opts)
+                        Log.i(TAG, "ONNX TTS session created on the CPU")
                         ortSession = session
                         Log.d(TAG, "Model inputs: ${session.inputNames.toList()}")
                         Log.d(TAG, "Model outputs: ${session.outputNames.toList()}")
@@ -373,6 +359,8 @@ class TtsService(private val context: Context, private val isTranslationFeature:
     private fun initializeSystemTts() {
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
+                // Other features keep the engine's default audio; only a live voice chat plays as a call.
+                if (voiceCall) tts?.setAudioAttributes(playbackAttributes)
                 isInitialized = true
                 flushPendingQueue()
                 val locale = Locale.getDefault()
@@ -506,12 +494,7 @@ class TtsService(private val context: Context, private val isTranslationFeature:
         // the playback worker continuously feeds longer output after preloading it.
         val bufSize = maxOf(minBuf, sampleRate * 2 / 5) // at least 200 ms of mono PCM16
         val track = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
+            .setAudioAttributes(playbackAttributes)
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setSampleRate(sampleRate)
@@ -532,6 +515,7 @@ class TtsService(private val context: Context, private val isTranslationFeature:
                 val pcm = pcmQueue.poll(50, java.util.concurrent.TimeUnit.MILLISECONDS)
                     ?: continue
                 if (!isActive) break // re-check after unblocking
+                recordEnvelope(pcm, totalSamplesWritten, sampleRate)
                 val bb = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
                 for (s in pcm) bb.putShort(s)
                 val bytes = bb.array()
@@ -871,7 +855,53 @@ class TtsService(private val context: Context, private val isTranslationFeature:
         }
     }
 
+    // Loudness of the PCM queued to the AudioTrack, in 20 ms blocks starting at sample envelopeStart,
+    // so the UI can follow the reply's voice as it is heard (VibeVoice's orb).
+    private val envelopeLock = Any()
+    private val envelope = ArrayDeque<Float>()
+    private var envelopeStart = 0L
+    private var envelopeBlock = 480
+
+    private fun recordEnvelope(pcm: ShortArray, firstSample: Long, sampleRate: Int) {
+        val block = (sampleRate / 50).coerceAtLeast(1)
+        synchronized(envelopeLock) {
+            if (envelope.isEmpty() || envelopeBlock != block) {
+                envelope.clear()
+                envelopeBlock = block
+                envelopeStart = firstSample
+            }
+            var i = 0
+            while (i < pcm.size) {
+                val end = minOf(i + block, pcm.size)
+                var sum = 0.0
+                for (j in i until end) { val v = pcm[j] / 32768.0; sum += v * v }
+                envelope.addLast((kotlin.math.sqrt(sum / (end - i)) * 3.2).toFloat().coerceIn(0f, 1f))
+                i = end
+            }
+        }
+    }
+
+    /**
+     * Loudness (0..1) of the reply at the current playback position. -1 when it can't be known (the
+     * system TTS engine plays the audio itself).
+     */
+    override fun outputLevel(): Float {
+        if (!isCustomTts) return if (_isSpeaking.value) -1f else 0f
+        val track = audioTrack ?: return 0f
+        val head = try { track.playbackHeadPosition.toLong() and 0xffffffffL } catch (_: Exception) { return 0f }
+        synchronized(envelopeLock) {
+            val index = ((head - envelopeStart) / envelopeBlock).toInt()
+            if (index < 0) return 0f
+            // Drop the blocks already played.
+            val drop = minOf(index, envelope.size)
+            repeat(drop) { envelope.removeFirst() }
+            envelopeStart += drop.toLong() * envelopeBlock
+            return envelope.firstOrNull() ?: 0f
+        }
+    }
+
     private fun stopAudioTrack() {
+        synchronized(envelopeLock) { envelope.clear() }
         synthesisWorkerJob?.cancel()
         synthesisWorkerJob = null
         delayJob?.cancel()
@@ -986,7 +1016,7 @@ class TtsService(private val context: Context, private val isTranslationFeature:
         textBuffer.clear()
     }
 
-    fun stop() {
+    override fun stop() {
         synchronized(pendingSpeakQueue) { pendingSpeakQueue.clear() }
         try { tts?.stop() } catch (_: Exception) {}
         if (isCustomTts) {
@@ -1000,6 +1030,8 @@ class TtsService(private val context: Context, private val isTranslationFeature:
             activeJobsCount.set(0)
             insideThinkBlock = false
             thinkBlockBuffer.clear()
+            // Text still waiting for its sentence end belongs to the stopped reply too.
+            textBuffer.clear()
             _isSpeaking.value = false
             _currentText.value = ""
         } else {
@@ -1034,8 +1066,13 @@ class TtsService(private val context: Context, private val isTranslationFeature:
     }
 
     fun setLanguage(locale: Locale) {
-        speechLocale = locale
-        tts?.setLanguage(locale)
+        // The app's Traditional Chinese is "zh-Hant" with no region: system voices are chosen by language and region,
+        // so it would get China's Mandarin voice. Ask for Taiwan's instead.
+        val voiceLocale = if (locale.language == "zh" && locale.script == "Hant" && locale.country.isEmpty()) {
+            Locale.TRADITIONAL_CHINESE
+        } else locale
+        speechLocale = voiceLocale
+        tts?.setLanguage(voiceLocale)
     }
 
     private fun cleanTextForTts(text: String): String {
@@ -1796,69 +1833,6 @@ class TtsService(private val context: Context, private val isTranslationFeature:
             else -> sign or ((exp + 112) shl 23) or (mant shl 13)
         }
         return java.lang.Float.intBitsToFloat(bits)
-    }
-
-    private fun writeWavFile(pcmData: ShortArray, sampleRate: Int, outFile: File) {
-        val totalAudioLen = pcmData.size * 2
-        val totalDataLen = totalAudioLen + 36
-        val longSampleRate = sampleRate.toLong()
-        val channels = 1
-        val byteRate = sampleRate * channels * 2
-
-        val header = ByteArray(44)
-        header[0] = 'R'.code.toByte()
-        header[1] = 'I'.code.toByte()
-        header[2] = 'F'.code.toByte()
-        header[3] = 'F'.code.toByte()
-        header[4] = (totalDataLen and 0xff).toByte()
-        header[5] = ((totalDataLen shr 8) and 0xff).toByte()
-        header[6] = ((totalDataLen shr 16) and 0xff).toByte()
-        header[7] = ((totalDataLen shr 24) and 0xff).toByte()
-        header[8] = 'W'.code.toByte()
-        header[9] = 'A'.code.toByte()
-        header[10] = 'V'.code.toByte()
-        header[11] = 'E'.code.toByte()
-        header[12] = 'f'.code.toByte()
-        header[13] = 'm'.code.toByte()
-        header[14] = 't'.code.toByte()
-        header[15] = ' '.code.toByte()
-        header[16] = 16
-        header[17] = 0
-        header[18] = 0
-        header[19] = 0
-        header[20] = 1
-        header[21] = 0
-        header[22] = channels.toByte()
-        header[23] = 0
-        header[24] = (longSampleRate and 0xff).toByte()
-        header[25] = ((longSampleRate shr 8) and 0xff).toByte()
-        header[26] = ((longSampleRate shr 16) and 0xff).toByte()
-        header[27] = ((longSampleRate shr 24) and 0xff).toByte()
-        header[28] = (byteRate and 0xff).toByte()
-        header[29] = ((byteRate shr 8) and 0xff).toByte()
-        header[30] = ((byteRate shr 16) and 0xff).toByte()
-        header[31] = ((byteRate shr 24) and 0xff).toByte()
-        header[32] = 2
-        header[33] = 0
-        header[34] = 16
-        header[35] = 0
-        header[36] = 'd'.code.toByte()
-        header[37] = 'a'.code.toByte()
-        header[38] = 't'.code.toByte()
-        header[39] = 'a'.code.toByte()
-        header[40] = (totalAudioLen and 0xff).toByte()
-        header[41] = ((totalAudioLen shr 8) and 0xff).toByte()
-        header[42] = ((totalAudioLen shr 16) and 0xff).toByte()
-        header[43] = ((totalAudioLen shr 24) and 0xff).toByte()
-
-        outFile.outputStream().use { fos ->
-            fos.write(header)
-            val byteBuf = ByteBuffer.allocate(pcmData.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-            for (sample in pcmData) {
-                byteBuf.putShort(sample)
-            }
-            fos.write(byteBuf.array())
-        }
     }
 
     fun shutdown() {

@@ -1,5 +1,9 @@
 import java.util.Properties
 import java.io.FileInputStream
+import java.io.ByteArrayOutputStream
+import java.net.URI
+import java.nio.file.FileSystems
+import java.nio.file.Files
 
 // Load local.properties at the top-level so it's available everywhere
 val localProperties = Properties()
@@ -21,11 +25,11 @@ android {
     ndkVersion = "29.0.13113456"
 
     defaultConfig {
-        applicationId = "com.llmhub.llmhub"
+        applicationId = "app.llmhub"
         minSdk = 27
         targetSdk = 37
-        versionCode = 193
-        versionName = "4.7.2"
+        versionCode = 207
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         val debugPremium: Boolean = localProperties.getProperty("DEBUG_PREMIUM", "false").toBoolean()
@@ -55,11 +59,8 @@ android {
     // Specify supported locales to ensure proper resource loading
     // Note: Indonesian uses both "id" (modern) and "in" (legacy) for maximum compatibility
     androidResources {
-        localeFilters += listOf("en", "es", "pt", "de", "fr", "ru", "it", "tr", "pl", "ar", "ja", "id", "in", "ko", "fa", "he", "iw", "hi", "uk", "zh", "nl", "da", "th", "vi")
+        localeFilters += listOf("en", "es", "pt", "de", "fr", "ru", "it", "tr", "pl", "ar", "ja", "id", "in", "ko", "fa", "he", "iw", "hi", "uk", "zh", "nl", "da", "th", "vi", "b+zh+Hant", "cs", "hu", "ro", "ms", "b+fil", "sv", "kk", "el", "nb", "bg", "ka", "fi", "ur", "sk", "pt-rPT")
     }
-
-    // Configure asset packs for install-time delivery
-    assetPacks += mutableSetOf(":qnn_pack", ":sd_pack")
 
     buildTypes {
         release {
@@ -98,7 +99,7 @@ android {
     }
     sourceSets {
         getByName("main") {
-            // QAIRT 2.50 libs extracted by extractLitertQnnLibs. Kept out of jniLibs because
+            // QAIRT 2.52 libs extracted by extractLitertQnnLibs. Kept out of jniLibs because
             // packaging excludes libQnn*.so (those names are also shipped, older, via assets).
             assets.srcDir(layout.buildDirectory.dir("generated/qnnlibs_litert_assets").get().asFile)
         }
@@ -134,11 +135,17 @@ android {
             // keepDebugSymbols to preserve compatibility across AGP releases.
 
             // Pick only the architecture we need to reduce size and alignment issues
-            // Prevent duplicate .so files from different MediaPipe tasks modules
-            pickFirsts += setOf("**/libmediapipe_tasks_text_jni.so", "**/libonnxruntime.so")
+            pickFirsts += setOf("**/libonnxruntime.so")
+            // localagents-rag ships these with its other classes; the app only uses GeckoEmbeddingModel,
+            // whose libgecko_embedding_model_jni.so needs none of them.
+            excludes += setOf(
+                "**/libgemma_embedding_model_jni.so",
+                "**/libtext_chunker_jni.so",
+                "**/libsqlite_vector_store_jni.so",
+            )
             // Exclude DeepSeek OCR library to avoid 16KB page alignment issues
             excludes += setOf("**/libdeepseek-ocr.so")
-            // QNN runtime libraries are delivered separately (qnn_pack, assets/qnnlibs_litert); keep any copy a
+            // QNN runtime libraries are delivered separately (assets/qnnlibs_litert); keep any copy a
             // dependency brings out of the APK.
             excludes += setOf(
                 "**/libQnnHtp*.so",
@@ -171,7 +178,16 @@ android {
             // APK which prevents runtime calls to update the app locale from finding translations.
             enableSplit = false
         }
+        // Hexagon NPU libraries go only to the Snapdragons of each Hexagon version (hexagon_pack).
+        deviceTargetingConfig = file("device_targeting_config.xml")
+        deviceGroup {
+            enableSplit = true
+            defaultGroup = "other"
+        }
     }
+
+    // Per-chip Hexagon libraries (QAIRT skels/stubs, llama.cpp HTP kernels), App Bundles only.
+    assetPacks += mutableSetOf(":hexagon_pack")
 
 }
 
@@ -272,7 +288,7 @@ configurations.all {
     resolutionStrategy {
         force("com.google.protobuf:protobuf-java:3.25.1")
         // Force Microsoft's ONNX Runtime version to win over any version GenieX SDK pulls in
-        force("com.microsoft.onnxruntime:onnxruntime-android:1.24.1")
+        force("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     }
     // Exclude protobuf-javalite from all dependencies to prevent duplicate classes
     exclude(group = "com.google.protobuf", module = "protobuf-javalite")
@@ -284,6 +300,10 @@ dependencies {
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
+    // Live Camera: the camera preview and the frames sent with each turn
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
@@ -305,10 +325,7 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     
     // Networking
-    implementation(libs.retrofit)
-    implementation(libs.retrofit.gson)
     implementation(libs.okhttp)
-    implementation(libs.okhttp.logging)
     
     // Coroutines
     implementation(libs.kotlinx.coroutines.android)
@@ -326,9 +343,6 @@ dependencies {
     // AppCompat for per-app locale APIs
     implementation("androidx.appcompat:appcompat:1.7.0")
     
-    // Permissions
-    implementation(libs.accompanist.permissions)
-    
     // Image Loading
     implementation(libs.coil.compose)
     
@@ -336,15 +350,17 @@ dependencies {
     implementation(libs.gson)
     
     // Document and text file parsing
-    implementation("org.apache.commons:commons-csv:1.10.0")
+    implementation("org.apache.commons:commons-csv:1.14.1")
     
-    // PDF text extraction - using iText7 Community for Android compatibility
-    implementation("com.itextpdf:itext7-core:7.2.5")
+    // PDF text extraction (iText 7 Community). Only the kernel's text extractor is used; font-asian
+    // keeps the predefined CJK CMaps so Chinese, Japanese and Korean PDFs still extract.
+    implementation("com.itextpdf:kernel:7.2.5")
+    implementation("com.itextpdf:font-asian:7.2.5")
     
     // Ktor for networking (3.x)
-    implementation("io.ktor:ktor-client-android:3.1.0")
-    implementation("io.ktor:ktor-client-content-negotiation:3.1.0")
-    implementation("io.ktor:ktor-serialization-kotlinx-json:3.1.0")
+    implementation("io.ktor:ktor-client-android:3.6.2")
+    implementation("io.ktor:ktor-client-content-negotiation:3.6.2")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.2")
     
     // OkHttp for SD backend communication
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
@@ -352,46 +368,41 @@ dependencies {
     // LTX-Video engine (stable-diffusion.cpp + Hexagon NPU runner), libllmhub_sdcpp.so
     implementation(project(":sdcpp"))
 
-    // MediaPipe Tasks (updated to latest as of Oct 2025)
-    // NOTE: Version 0.10.29 has slower initial load for multimodal models due to eager
-    // vision/audio component initialization. Disable vision/audio when not needed for faster loading.
-    // tasks-genai latest: 0.10.29; tasks-text latest: 0.10.29
-    implementation("com.google.mediapipe:tasks-genai:0.10.35")
-    implementation("com.google.mediapipe:tasks-vision:1.1.1")
-    implementation("com.google.mediapipe:tasks-text:1.1.1")
+    // MediaPipe Tasks: only the audio tasks are used. Every LLM runs on LiteRT-LM or llama.cpp; the MediaPipe LLM
+    // Inference API (tasks-genai) and the unused vision/text tasks were removed.
     // AudioTranscriber (Parakeet) and TextToSpeech (Kokoro, PocketTTS) tasks for .litertlm speech models.
     implementation("com.google.mediapipe:tasks-audio:1.2.3")
 
     // ML Kit GenAI speech recognition: system-managed on-device ASR (AICore).
     implementation("com.google.mlkit:genai-common:1.0.0-beta5")
     implementation("com.google.mlkit:genai-speech-recognition:1.0.0-alpha2")
+    // ML Kit GenAI Prompt API: the system's Gemini Nano (AICore) as a chat model on devices that have it.
+    implementation("com.google.mlkit:genai-prompt:1.0.0-beta5")
 
     // LiteRT-LM: native Kotlin API for .litertlm models (Gemma-3n, Gemma-4, etc.)
-    // Replaces tasks-genai for litertlm format models.
     // From 0.20.0 it no longer embeds LiteRT: liblitertlm_jni.so links libLiteRt.so from the litert
-    // artifact below (its POM asks for litert and litert-gpu 2.4.0), so LiteRT-LM and the CompiledModel
+    // artifact below (its POM asks for litert and litert-gpu 2.4.1), so LiteRT-LM and the CompiledModel
     // features share one runtime and one set of NPU dispatch libraries. Keep litert, litert-gpu and
     // litert-npu-runtime-* on the version this release's POM names, and run EmbeddingNpuLoadDeviceTest
     // and ParakeetNpuProbeDeviceTest whenever this version changes.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.0")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.20.1")
 
     // LiteRT NPU dispatch libraries for LiteRT-LM (EmbeddingGemma 2 NPU) and the CompiledModel features
     // (Parakeet NPU, LiteRT Stable Diffusion). LiteRT 2.4 looks up LiteRtDispatchQueryInterface, which
     // these export from 2.4.0 on (2.3.x only had LiteRtDispatchGetApi).
-    // Qualcomm also needs QAIRT (data/QairtRuntime.kt). The libs in assets/qnnlibs are the older SD
-    // runtime (system API 1.5) and are extracted separately, not used here.
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.0")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.0")
-    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.0")
+    // Qualcomm also needs QAIRT (data/QairtRuntime.kt).
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-mediatek:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.1")
 
     // LiteRT runtime (libLiteRt.so) for LiteRT-LM and the CompiledModel features (SoundGen, LiteRT
     // Stable Diffusion, Parakeet NPU). Keep it on the version of the litert-npu-runtime dispatch
     // libraries above (other runtimes reject them as an unsupported dispatch version) and on a release
     // tested with SoundGen; 2.1.0 fails while invoking the DiT on Samsung OpenCL.
-    implementation("com.google.ai.edge.litert:litert:2.4.0")
+    implementation("com.google.ai.edge.litert:litert:2.4.1")
     // From 2.3.0 the GPU accelerator (libLiteRtClGlAccelerator.so) is a separate artifact; without it
     // CompiledModel's GPU option silently runs on CPU.
-    implementation("com.google.ai.edge.litert:litert-gpu:2.4.0")
+    implementation("com.google.ai.edge.litert:litert-gpu:2.4.1")
 
     // TensorFlow Lite interpreter used by other legacy TFLite features.
     implementation("org.tensorflow:tensorflow-lite:2.17.0")
@@ -399,28 +410,27 @@ dependencies {
     // Protobuf - required for MediaPipe
     implementation("com.google.protobuf:protobuf-java:3.25.1")
     // Provide a no-op SLF4J binder so R8 finds org.slf4j.impl.StaticLoggerBinder
-    implementation("org.slf4j:slf4j-nop:2.0.9")
+    implementation("org.slf4j:slf4j-nop:2.0.20")
     
     // AI Edge RAG SDK for proper Gecko embedding support
-    implementation("com.google.ai.edge.localagents:localagents-rag:0.3.0")
-    // Note: MediaPipe tasks-genai 0.10.22 is required for RAG SDK, but using 0.10.27 should be compatible
+    // Its POM pulls in tasks-genai, but none of its classes or native libraries use it (Gecko only needs its own JNI).
+    implementation("com.google.ai.edge.localagents:localagents-rag:0.3.0") {
+        exclude(group = "com.google.mediapipe", module = "tasks-genai")
+    }
     
-    // Compose Markdown - temporarily removed due to version conflicts
-    implementation("com.github.jeziellago:compose-markdown:0.3.0")
-
     // Markdown parser for extracting code blocks
-    implementation("com.vladsch.flexmark:flexmark-all:0.64.8")
+    implementation("com.vladsch.flexmark:flexmark:0.64.8")
 
     // ONNX Runtime for Android - supports ONNX model inference
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     // IPA Transcribers - pure-Kotlin G2P fallback for Kokoro TTS
     implementation("com.github.medavox:IPA-Transcribers:v0.2")
 
 
     // Play Core for asset pack access at runtime
-    implementation("com.google.android.play:asset-delivery:2.2.2")
-    implementation("com.google.android.play:asset-delivery-ktx:2.2.2")
+    implementation("com.google.android.play:asset-delivery:2.3.0")
+    implementation("com.google.android.play:asset-delivery-ktx:2.3.0")
 
     // Google Play Billing (IAP) - updated to latest v9.1.0 (Google Play requirement >= 8.0.0)
     implementation("com.android.billingclient:billing-ktx:9.1.0")
@@ -432,7 +442,7 @@ dependencies {
 
 
     testImplementation(libs.junit)
-    testImplementation("org.json:json:20250107")
+    testImplementation("org.json:json:20260814")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.espresso.intents)
@@ -446,20 +456,20 @@ dependencies {
 // Detect at configuration time whether this is an AAB bundle build or an APK build.
 val isBundleBuild = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
 
-// ── Strip ALL assets/npu/, cvtbase/, qnnlibs/ from base module (AAB builds only) ──────
-// npu/cvtbase/qnnlibs are delivered via asset packs in AAB; strip from base merged output.
+// ── Strip ALL assets/npu/ from base module (AAB builds only) ──────
+// npu/ is not shipped in the AAB base; strip it from the base merged output.
 // outputs.upToDateWhen { false } forces the doLast to always run even when incremental
-// build marks mergeReleaseAssets as UP-TO-DATE, preventing stale cached cvtbase from
+// build marks mergeReleaseAssets as UP-TO-DATE, preventing stale cached qnnlibs from
 // reaching packageReleaseBundle.
 if (isBundleBuild) {
     tasks.configureEach {
         if (name.startsWith("merge") && name.contains("Assets", ignoreCase = true)) {
             outputs.upToDateWhen { false }
             doLast {
-                // Delete cvtbase (sd_pack) and qnnlibs (qnn_pack) from base merged assets
+                // The Hexagon libraries ship per chip in hexagon_pack, not in the base module.
                 outputs.files.forEach { outDir ->
-                    outDir.resolve("cvtbase").deleteRecursively()
-                    outDir.resolve("qnnlibs").deleteRecursively()
+                    outDir.resolve("qnnlibs_litert").deleteRecursively()
+                    outDir.resolve("llama_htp").deleteRecursively()
                 }
                 // Delete everything under npu/ from the base module's merged assets
                 outputs.files.asFileTree.matching { include("npu/**") }
@@ -482,58 +492,8 @@ if (isBundleBuild) {
     }
 }
 
-// ── Conditionally exclude qnnlibs from base module during AAB builds ──────────
-// When building an AAB, qnnlibs are delivered via asset pack (qnn_pack).
-// When building an APK, qnnlibs must be in app/src/main/assets for functionality.
-// These tasks automatically hide qnnlibs during bundle builds and restore after.
-
-val qnnlibsDir = project.file("src/main/assets/qnnlibs")
-val qnnlibsHiddenDir = project.file("src/main/assets/.qnnlibs_hidden")
-val cvtbaseDir = project.file("src/main/assets/cvtbase")
-val cvtbaseHiddenDir = project.file("src/main/assets/.cvtbase_hidden")
-
-tasks.register("hideAssetsForBundle") {
-    doLast {
-        if (qnnlibsDir.exists() && !qnnlibsHiddenDir.exists()) {
-            logger.lifecycle("Hiding qnnlibs from base module for AAB build (will use asset pack)")
-            qnnlibsDir.renameTo(qnnlibsHiddenDir)
-        }
-        if (cvtbaseDir.exists() && !cvtbaseHiddenDir.exists()) {
-            logger.lifecycle("Hiding cvtbase from base module for AAB build (will use sd_pack)")
-            cvtbaseDir.renameTo(cvtbaseHiddenDir)
-        }
-    }
-}
-
-tasks.register("restoreAssetsAfterBundle") {
-    doLast {
-        if (qnnlibsHiddenDir.exists()) {
-            logger.lifecycle("Restoring qnnlibs to app/src/main/assets")
-            qnnlibsHiddenDir.renameTo(qnnlibsDir)
-        }
-        if (cvtbaseHiddenDir.exists()) {
-            logger.lifecycle("Restoring cvtbase to app/src/main/assets")
-            cvtbaseHiddenDir.renameTo(cvtbaseDir)
-        }
-    }
-}
-
-tasks.register("ensureAssetsForApk") {
-    doLast {
-        if (qnnlibsHiddenDir.exists() && !qnnlibsDir.exists()) {
-            logger.lifecycle("Restoring qnnlibs for APK build")
-            qnnlibsHiddenDir.renameTo(qnnlibsDir)
-        }
-        if (cvtbaseHiddenDir.exists() && !cvtbaseDir.exists()) {
-            logger.lifecycle("Restoring cvtbase for APK build")
-            cvtbaseHiddenDir.renameTo(cvtbaseDir)
-        }
-    }
-}
-
-// QAIRT 2.52 (data/QairtRuntime.kt) for LiteRT's Qualcomm dispatch (EmbeddingGemma 2, Parakeet),
-// LTX-Video on the NPU, and Stable Diffusion/the upscaler on Hexagon v85 (Snapdragon 8 Elite Gen 6),
-// which the older libs in assets/qnnlibs (QNN 2.28) do not support. 2.52 is the first with V85.
+// QAIRT 2.52 (data/QairtRuntime.kt), the one QNN runtime of the app: LiteRT's Qualcomm dispatch (EmbeddingGemma 2,
+// Parakeet), LTX-Video on the NPU, and Stable Diffusion and the NPU upscalers on every Snapdragon (V68 to V85).
 val litertQnnRuntime: Configuration by configurations.creating {
     isCanBeConsumed = false
     isCanBeResolved = true
@@ -547,6 +507,8 @@ val extractLitertQnnLibs = tasks.register<Copy>("extractLitertQnnLibs") {
         include(
             "jni/arm64-v8a/libQnnSystem.so",
             "jni/arm64-v8a/libQnnHtp.so",
+            "jni/arm64-v8a/libQnnHtpV68Skel.so",
+            "jni/arm64-v8a/libQnnHtpV68Stub.so",
             "jni/arm64-v8a/libQnnHtpV69Skel.so",
             "jni/arm64-v8a/libQnnHtpV69Stub.so",
             "jni/arm64-v8a/libQnnHtpV73Skel.so",
@@ -567,6 +529,106 @@ val extractLitertQnnLibs = tasks.register<Copy>("extractLitertQnnLibs") {
     }
     into(layout.buildDirectory.dir("generated/qnnlibs_litert_assets/qnnlibs_litert"))
 }
+
+// hexagon_pack (App Bundles): one folder per Hexagon version with the common QAIRT libraries, that version's
+// skel/stub and its llama.cpp HTP kernel; #group_other holds every version for chips not listed in
+// device_targeting_config.xml. APK builds keep every file in the base module's assets instead.
+val hexagonVersions = listOf("v68", "v69", "v73", "v75", "v79", "v81", "v85")
+val prepareHexagonPack = tasks.register("prepareHexagonPack") {
+    dependsOn(extractLitertQnnLibs)
+    val qairtDir = layout.buildDirectory.dir("generated/qnnlibs_litert_assets/qnnlibs_litert").get().asFile
+    val htpDir = layout.projectDirectory.dir("src/main/assets/llama_htp").asFile
+    val outDir = rootProject.layout.projectDirectory.dir("hexagon_pack/src/main/assets").asFile
+    val versions = hexagonVersions
+    inputs.dir(htpDir)
+    outputs.dir(outDir)
+    doLast {
+        outDir.deleteRecursively()
+        val qairt = qairtDir.listFiles().orEmpty().filter { it.isFile }
+        val perVersion = Regex("libQnnHtpV(\\d+)(Skel|Stub)\\.so")
+        val common = qairt.filter { !perVersion.matches(it.name) }
+        // Every targeted folder must cover the same groups (bundletool), so a group with no library for that folder
+        // (no llama.cpp kernel below V73, nothing for non-Qualcomm chips) gets a placeholder the loaders ignore.
+        fun put(files: List<File>, dir: String) {
+            if (files.isEmpty()) {
+                File(outDir, "$dir/no-libraries.txt").apply { parentFile.mkdirs() }
+                    .writeText("No Hexagon libraries for this chip group.\n")
+            }
+            files.forEach { it.copyTo(File(outDir, "$dir/${it.name}"), overwrite = true) }
+        }
+        for (v in versions) {
+            val number = v.removePrefix("v")
+            put(common + qairt.filter { perVersion.matchEntire(it.name)?.groupValues?.get(1) == number }, "qnnlibs_litert#group_$v")
+            put(listOf(File(htpDir, "libggml-htp-$v.so")).filter { it.isFile }, "llama_htp#group_$v")
+        }
+        put(emptyList(), "qnnlibs_litert#group_none")
+        put(emptyList(), "llama_htp#group_none")
+        put(qairt, "qnnlibs_litert#group_other")
+        put(htpDir.listFiles().orEmpty().filter { it.isFile }, "llama_htp#group_other")
+    }
+}
+// AGP leaves bundletool's install-time asset pack compression unset, and bundletool then stores every file of
+// hexagon_pack uncompressed (the v73 split was 32 MB instead of 9.6 MB, all versions 147 MB instead of 44 MB). Set
+// BundleConfig.compression.install_time_asset_module_default_compression = COMPRESSED (field 3.2 = 2) in the
+// unsigned bundle, before the sign task copies and signs it.
+fun compressInstallTimeAssetPacks(bundle: File) {
+    val uri = URI.create("jar:" + bundle.toURI())
+    FileSystems.newFileSystem(uri, emptyMap<String, Any>()).use { zip ->
+        val entry = zip.getPath("BundleConfig.pb")
+        val data = Files.readAllBytes(entry)
+        fun readVarint(bytes: ByteArray, start: Int): Pair<Long, Int> {
+            var result = 0L; var shift = 0; var i = start
+            while (true) {
+                val b = bytes[i++].toInt() and 0xff
+                result = result or ((b and 0x7f).toLong() shl shift); shift += 7
+                if (b < 0x80) return result to i
+            }
+        }
+        fun varint(value: Long): ByteArray {
+            val out = ByteArrayOutputStream(); var v = value
+            while (true) { val c = (v and 0x7f).toInt(); v = v ushr 7; if (v != 0L) out.write(c or 0x80) else { out.write(c); return out.toByteArray() } }
+        }
+        val out = ByteArrayOutputStream()
+        var i = 0
+        var sawCompression = false
+        while (i < data.size) {
+            val start = i
+            val (key, afterKey) = readVarint(data, i)
+            val field = (key ushr 3).toInt(); val wire = (key and 7).toInt()
+            when (wire) {
+                0 -> { i = readVarint(data, afterKey).second; out.write(data, start, i - start) }
+                2 -> {
+                    val (length, bodyStart) = readVarint(data, afterKey)
+                    var body = data.copyOfRange(bodyStart, bodyStart + length.toInt())
+                    i = bodyStart + length.toInt()
+                    if (field == 3) {
+                        sawCompression = true
+                        // Drop an existing field 2, then add COMPRESSED.
+                        val kept = ByteArrayOutputStream(); var j = 0
+                        while (j < body.size) {
+                            val s = j; val (k, a) = readVarint(body, j)
+                            j = if ((k and 7) == 0L) readVarint(body, a).second else readVarint(body, a).let { (l, b) -> b + l.toInt() }
+                            if ((k ushr 3) != 2L) kept.write(body, s, j - s)
+                        }
+                        body = kept.toByteArray() + byteArrayOf(0x10, 0x02)
+                    }
+                    out.write(varint(key)); out.write(varint(body.size.toLong())); out.write(body)
+                }
+                else -> throw GradleException("BundleConfig.pb: unexpected wire type $wire")
+            }
+        }
+        if (!sawCompression) out.write(byteArrayOf(0x1a, 0x02, 0x10, 0x02))
+        Files.write(entry, out.toByteArray())
+    }
+}
+tasks.configureEach {
+    if (name.startsWith("package") && name.endsWith("Bundle")) {
+        doLast {
+            outputs.files.asFileTree.matching { include("**/*.aab") }.forEach { compressInstallTimeAssetPacks(it) }
+        }
+    }
+}
+
 tasks.configureEach {
     // Lint also reads the generated asset source directory, independently of asset merging.
     if ((name.startsWith("merge") && name.contains("Assets")) || name.contains("lint", ignoreCase = true)) {
@@ -574,21 +636,9 @@ tasks.configureEach {
     }
 }
 
-// Hook into bundle tasks to hide base-module assets that are delivered via asset packs in AAB
-tasks.configureEach {
-    // Restore any previously-renamed source dirs after bundle finishes (success or failure)
-    if (name.startsWith("bundle") && name.contains("Release", ignoreCase = true)) {
-        finalizedBy("restoreAssetsAfterBundle")
-    }
-    // Hook into assemble tasks to ensure assets are present for APK builds
-    if (name.startsWith("assemble") && name.contains("Release", ignoreCase = true)) {
-        dependsOn("ensureAssetsForApk")
-    }
-}
-
 // Reuse precisely the same runtime binary and headers as the Java ONNX dependency.
 val pocketOnnx by configurations.creating
-dependencies { pocketOnnx("com.microsoft.onnxruntime:onnxruntime-android:1.24.1@aar") }
+dependencies { pocketOnnx("com.microsoft.onnxruntime:onnxruntime-android:1.32.0@aar") }
 val extractPocketOnnx = tasks.register<Sync>("extractPocketOnnx") {
     from({ pocketOnnx.map { zipTree(it) } })
     include("headers/**", "jni/arm64-v8a/libonnxruntime.so")

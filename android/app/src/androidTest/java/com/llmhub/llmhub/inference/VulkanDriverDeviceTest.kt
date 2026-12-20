@@ -4,12 +4,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import androidx.test.platform.app.InstrumentationRegistry
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import com.llmhub.llmhub.data.DeviceInfo
 import com.llmhub.llmhub.data.ModelData
 import com.llmhub.llmhub.data.localFileName
 import com.llmhub.llmhub.imagegen.OnDeviceFixtures
-import com.llmhub.llmhub.imagegen.SdCppImageRuntime
 import com.llmhub.llmhub.videogen.VideoGenEngine
 import com.llmhub.llmhub.videogen.VideoGenFormats
 import kotlinx.coroutines.runBlocking
@@ -36,7 +35,7 @@ class VulkanDriverDeviceTest {
             .firstOrNull { it.name == PackageManager.FEATURE_VULKAN_HARDWARE_VERSION }?.version ?: 0
         Log.i(TAG, "DEVICE ${Build.MANUFACTURER} ${Build.MODEL} soc=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else Build.HARDWARE} " +
             "vulkan=${vulkan shr 22}.${(vulkan shr 12) and 0x3ff} hasVulkan12=${DeviceInfo.hasVulkan12} " +
-            "imageGpu=${SdCppImageRuntime.usesGpu(true)} videoBackends=${VideoGenEngine.supportedBackends(ModelData.videoGenerationModels.first { it.modelFormat == VideoGenFormats.GGUF })}")
+            "videoBackends=${VideoGenEngine.supportedBackends(ModelData.videoGenerationModels.first { it.modelFormat == VideoGenFormats.GGUF })}")
         if (!file.isFile) {
             OnDeviceFixtures.download(
                 file,
@@ -62,7 +61,7 @@ class VulkanDriverDeviceTest {
         val service = LlamaCppInferenceService(context)
         // A chat-sized context: the model's full 128K KV cache gets low-RAM phones killed by lmkd.
         service.setGenerationParameters(null, null, null, null, null, null, 4096)
-        assertTrue("GPU load must succeed or fall back", service.loadModel(model, LlmInference.Backend.GPU, null))
+        assertTrue("GPU load must succeed or fall back", service.loadModel(model, LlmBackend.GPU, null))
         val answer = service.generateResponse("What is the capital of France? Answer in one word.", model)
         Log.i(TAG, "RESULT app GPU load ran on ${service.getCurrentlyLoadedBackend()}, answered: ${answer.take(60)}")
         assertTrue("Unexpected answer: $answer", answer.contains("Paris", ignoreCase = true))

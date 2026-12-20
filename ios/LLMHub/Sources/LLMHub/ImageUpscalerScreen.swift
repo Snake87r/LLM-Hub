@@ -1,6 +1,5 @@
 import SwiftUI
 import PhotosUI
-import ModelZoo
 
 struct ImageUpscalerScreen: View {
     let onNavigateBack: () -> Void
@@ -27,10 +26,10 @@ struct ImageUpscalerScreen: View {
         ModelData.allModels().filter { $0.category == .imageUpscale }
     }
 
-    // Only locally downloaded upscale models
-    private var downloadedModels: [AIModel] {
-        allUpscaleModels.filter { ModelData.isModelFullyAvailableLocally($0) }
-    }
+    // Only locally downloaded upscale models.
+    /// Checked once as the screen appears, not on every redraw: opening the settings sheet redraws this screen, and
+    /// checking each model's files there held the sheet up.
+    @State private var downloadedModels: [AIModel] = []
 
     private var selectedModel: AIModel? {
         let downloaded = downloadedModels.first(where: { $0.id == selectedModelId }) ?? downloadedModels.first
@@ -107,6 +106,7 @@ struct ImageUpscalerScreen: View {
             }
         }
         .onAppear {
+            downloadedModels = allUpscaleModels.filter { ModelDownloadViewModel.shared.isDownloaded($0) }
             // Auto-select first downloaded model if stored selection is gone
             if !selectedModelId.isEmpty && !downloadedModels.contains(where: { $0.id == selectedModelId }) {
                 selectedModelId = downloadedModels.first?.id ?? ""
@@ -396,7 +396,10 @@ struct ImageUpscalerScreen: View {
                 }
                 #endif
                 do {
-                    outputImage = try await backend.upscale(image: image, model: model)
+                    let upscaled = try await backend.upscale(image: image, model: model)
+                    outputImage = upscaled
+                    // A PNG copy for Settings > Storage, where it can be viewed and exported later.
+                    GeneratedMediaStore.saveImage(upscaled, prefix: "upscaled")
                     #if DEBUG
                     ScreenshotHooks.saveOutput(image, as: "upscale_input.png")
                     ScreenshotHooks.saveOutput(outputImage, as: "upscale_output.png")

@@ -2,14 +2,16 @@ package com.llmhub.llmhub.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Modern Material Design 3 Color Palette - AI/Tech Theme
+// Generated from design/tokens.json by design/generate_tokens.py: edit the tokens, not this file.
+// Material 3 colours behind the Compose theme (Theme.kt maps them to colour roles; with dynamic colour on Android 12+ the system palette replaces them). Screens use MaterialTheme.colorScheme roles, never these directly.
+
 // Primary - Blue-violet for AI/tech feel
-val Primary80 = Color(0xFFBDB5FF) // Light primary for dark theme
-val Primary40 = Color(0xFF5946D2) // Main primary color
-val Primary20 = Color(0xFF3F2A9B) // Dark primary
+val Primary80 = Color(0xFFBDB5FF)
+val Primary40 = Color(0xFF5946D2)
+val Primary20 = Color(0xFF3F2A9B)
 
 // Secondary - Complementary teal for accents
-val Secondary80 = Color(0xFF95D5D0) 
+val Secondary80 = Color(0xFF95D5D0)
 val Secondary40 = Color(0xFF00A693)
 val Secondary20 = Color(0xFF00695C)
 
@@ -23,10 +25,8 @@ val Neutral99 = Color(0xFFFFFBFF)
 val Neutral95 = Color(0xFFF5F1FF)
 val Neutral90 = Color(0xFFE7E1F5)
 val Neutral80 = Color(0xFFCBC4DA)
-val Neutral70 = Color(0xFFAFA9BF)
 val Neutral60 = Color(0xFF938EA4)
 val Neutral50 = Color(0xFF787389)
-val Neutral40 = Color(0xFF5F5A70)
 val Neutral30 = Color(0xFF464258)
 val Neutral24 = Color(0xFF2E2A3F)
 val Neutral22 = Color(0xFF2A2639)
@@ -49,15 +49,12 @@ val Neutral98 = Color(0xFFFCF8FF)
 val Primary10 = Color(0xFF21005D)
 val Primary30 = Color(0xFF4A378B)
 val Primary90 = Color(0xFFE1DFFF)
-
 val Secondary10 = Color(0xFF002117)
 val Secondary30 = Color(0xFF00513C)
 val Secondary90 = Color(0xFFB1F1E8)
-
 val Tertiary10 = Color(0xFF380E00)
 val Tertiary30 = Color(0xFF8F4700)
 val Tertiary90 = Color(0xFFFFDCC0)
-
 val Error10 = Color(0xFF410002)
 val Error30 = Color(0xFF8C0009)
 val Error90 = Color(0xFFFFDAD6)
@@ -66,18 +63,3 @@ val Error90 = Color(0xFFFFDAD6)
 val Error80 = Color(0xFFFFB4AB)
 val Error40 = Color(0xFFBA1A1A)
 val Error20 = Color(0xFF93000A)
-
-// Surface variants for depth
-val SurfaceVariant = Color(0xFFE7E0F4)
-val OnSurfaceVariant = Color(0xFF49454F)
-val Outline = Color(0xFF79747E)
-val OutlineVariant = Color(0xFFCAC4D0)
-
-// Backward compatibility
-val Purple80 = Primary80
-val PurpleGrey80 = Neutral80
-val Pink80 = Tertiary80
-
-val Purple40 = Primary40
-val PurpleGrey40 = Neutral40
-val Pink40 = Tertiary40

@@ -39,13 +39,16 @@ sealed class Screen(val route: String) {
     object VideoGenerator : Screen("video_generator")
     object VibeCoder : Screen("vibe_coder")
     object VibeVoice : Screen("vibevoice")
+    object LiveCamera : Screen("live_camera")
     object ImageUpscale : Screen("image_upscale")
     object ImageInpainting : Screen("image_inpainting")
+    object BgRemoval : Screen("bg_removal")
     object CodeCanvas : Screen("code_canvas") {
         fun createRoute(codeContent: String, codeType: String = "html") =
             "code_canvas?code=${android.net.Uri.encode(codeContent)}&type=$codeType"
     }
     object Settings : Screen("settings")
+    object Storage : Screen("storage")
     object Models : Screen("models")
     /** Model download screen opened on a specific category tab (e.g. from a feature's download gate). */
     object ModelsCategory : Screen("models/{category}") {
@@ -100,7 +103,11 @@ fun LlmHubNavigation(
 
     NavHost(
         navController = navController,
-        startDestination = startDestination
+        startDestination = startDestination,
+        // The back swipe plays the same fade as a normal back, not Navigation's default predictive-back animation that
+        // shrinks the screen being left into a floating card (default since Navigation Compose 2.8).
+        predictivePopEnterTransition = { androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(700)) },
+        predictivePopExitTransition = { androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(700)) }
     ) {
         // Home/Landing Screen
         composable(Screen.Home.route) {
@@ -117,8 +124,10 @@ fun LlmHubNavigation(
                         "vibe_coder" -> navigateIfPremium(Screen.VibeCoder.route)
                         "creator_generation" -> navigateIfPremium(Screen.CreatorGeneration.route)
                         "vibevoice" -> navigateIfPremium(Screen.VibeVoice.route)
+                "live_camera" -> navigateIfPremium(Screen.LiveCamera.route)
                         "image_upscale" -> navController.navigate(Screen.ImageUpscale.route)
                         "image_inpainting" -> navigateIfPremium(Screen.ImageInpainting.route)
+                        "bg_removal" -> navigateIfPremium(Screen.BgRemoval.route)
                         "agent" -> navigateIfPremium(Screen.Agent.route)
                         "text_to_speech" -> navController.navigate(Screen.TextToSpeech.route)
                         "music_generator" -> navController.navigate(Screen.MusicGenerator.route)
@@ -234,7 +243,7 @@ fun LlmHubNavigation(
         composable(Screen.ImageGenerator.route) {
             ImageGeneratorScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateToModels = { navController.navigate(Screen.Models.route) }
+                onNavigateToModels = { navController.navigate(Screen.ModelsCategory.createRoute(DownloadCategory.IMAGE_GENERATION)) }
             )
         }
         
@@ -264,6 +273,12 @@ fun LlmHubNavigation(
             )
         }
 
+        composable(Screen.LiveCamera.route) {
+            LiveCameraScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onNavigateToModels = { navController.navigate(Screen.Models.route) }
+            )
+        }
         composable(Screen.ImageUpscale.route) {
             ImageUpscaleScreen(
                 onNavigateBack = { navController.popBackStack() },
@@ -276,6 +291,15 @@ fun LlmHubNavigation(
                 onNavigateBack = { navController.popBackStack() },
                 onNavigateToModels = {
                     navController.navigate(Screen.ModelsCategory.createRoute(DownloadCategory.IMAGE_INPAINTING))
+                }
+            )
+        }
+
+        composable(Screen.BgRemoval.route) {
+            BgRemovalScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onNavigateToModels = {
+                    navController.navigate(Screen.ModelsCategory.createRoute(DownloadCategory.BG_REMOVAL))
                 }
             )
         }
@@ -314,7 +338,18 @@ fun LlmHubNavigation(
                 onNavigateToPremium = {
                     navController.navigate(Screen.Premium.route)
                 },
+                onNavigateToStorage = {
+                    navController.navigate(Screen.Storage.route)
+                },
                 themeViewModel = themeViewModel
+            )
+        }
+
+        composable(Screen.Storage.route) {
+            com.llmhub.llmhub.screens.StorageScreen(
+                onNavigateBack = {
+                    navController.popBackStack()
+                }
             )
         }
         
@@ -401,28 +436,28 @@ fun LlmHubNavigation(
         composable(Screen.MusicGenerator.route) {
             MusicGeneratorScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateToModelDownload = { navController.navigate(Screen.Models.route) }
+                onNavigateToModelDownload = { navController.navigate(Screen.ModelsCategory.createRoute(DownloadCategory.MUSIC_GENERATION)) }
             )
         }
 
         composable(Screen.PhotoSearch.route) {
             com.llmhub.llmhub.mediasearch.PhotoSearchScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateToModelDownload = { navController.navigate(Screen.Models.route) }
+                onNavigateToModelDownload = { navController.navigate(Screen.ModelsCategory.createRoute(DownloadCategory.EMBEDDING)) }
             )
         }
 
         composable(Screen.VideoMoment.route) {
             com.llmhub.llmhub.mediasearch.VideoMomentScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateToModelDownload = { navController.navigate(Screen.Models.route) }
+                onNavigateToModelDownload = { navController.navigate(Screen.ModelsCategory.createRoute(DownloadCategory.EMBEDDING)) }
             )
         }
 
         composable(Screen.AudioSearch.route) {
             com.llmhub.llmhub.mediasearch.AudioSearchScreen(
                 onNavigateBack = { navController.popBackStack() },
-                onNavigateToModelDownload = { navController.navigate(Screen.Models.route) }
+                onNavigateToModelDownload = { navController.navigate(Screen.ModelsCategory.createRoute(DownloadCategory.EMBEDDING)) }
             )
         }
     }

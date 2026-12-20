@@ -33,7 +33,6 @@ final class LiteRTLMBackend {
     static let shared = LiteRTLMBackend()
 
     private var engine: Engine?
-    private var loadedModelPath: String?
     private var isGemma4_12B = false
     /// The single active conversation. LiteRT-LM only allows one at a time.
     private var currentConversation: Conversation?
@@ -87,7 +86,6 @@ final class LiteRTLMBackend {
         try await eng.initialize()
 
         self.engine = eng
-        self.loadedModelPath = path
         print("✅ [LiteRTLMBackend] engine ready path=\(path)")
     }
 
@@ -105,13 +103,11 @@ final class LiteRTLMBackend {
             _ = await task.result
         }
         engine = nil
-        loadedModelPath = nil
         isGemma4_12B = false
         print("ℹ️ [LiteRTLMBackend] unloaded")
     }
 
     var isLoaded: Bool { engine != nil }
-    var currentModelPath: String? { loadedModelPath }
 
     // MARK: - Generation
 
@@ -122,14 +118,16 @@ final class LiteRTLMBackend {
     func generateStream(
         prompt: String,
         imageURL: URL?,
+        extraImageURLs: [URL] = [],
         audioURL: URL?,
         systemPrompt: String?,
         temperature: Float,
         topK: Int,
         topP: Float,
-        maxTokens: Int,
         useThinking: Bool,
         enableAgentTools: Bool,
+        nativeThinkingSwitch: Bool? = nil,
+        history: [(isUser: Bool, text: String)] = [],
         onUpdate: @escaping (String, Int, Double) -> Void
     ) async throws {
         guard let engine else {
@@ -153,8 +151,11 @@ final class LiteRTLMBackend {
 
         // For Gemma 4 12B, use native ThinkingConfig.
         // For E2B / E4B (and other models), use prompt injection (<|think|>) so MTP acceleration works directly on the main token stream.
-        let useNativeThinking = useThinking && isGemma4_12B
-        let usePromptInjectThinking = useThinking && !isGemma4_12B
+        // An imported .litertlm that thinks (nativeThinkingSwitch set) uses LiteRT-LM's own switch, so off really stops
+        // the model thinking, and its thoughts are always shown (never hidden).
+        let useNativeThinking = nativeThinkingSwitch == nil && useThinking && isGemma4_12B
+        let usePromptInjectThinking = nativeThinkingSwitch == nil && useThinking && !isGemma4_12B
+        let showThought = useThinking || nativeThinkingSwitch != nil
 
         // Determine the final system prompt based on agent tools and thinking toggles
         let finalSystemPrompt: String?
@@ -183,7 +184,8 @@ final class LiteRTLMBackend {
             activeInvalidationTask = nil
         }
 
-        let thinkingConfig = useNativeThinking ? ThinkingConfig(enableThinking: true) : nil
+        let thinkingConfig = nativeThinkingSwitch.map { ThinkingConfig(enableThinking: $0) }
+            ?? (useNativeThinking ? ThinkingConfig(enableThinking: true) : nil)
 
         let conversation: Conversation
         if enableAgentTools {
@@ -197,8 +199,10 @@ final class LiteRTLMBackend {
             conversation = try await engine.createConversation(with: config)
             ExperimentalFlags.enableConversationConstrainedDecoding = false
         } else {
+            // Earlier chat turns, when the caller passes them, go in as the conversation's history.
             let config = ConversationConfig(
                 systemMessage: finalSystemPrompt.map { Message($0) },
+                initialMessages: history.map { Message($0.text, role: $0.isUser ? .user : .model) },
                 samplerConfig: samplerConfig,
                 thinkingConfig: thinkingConfig
             )
@@ -234,6 +238,10 @@ final class LiteRTLMBackend {
         if let imageURL {
             contents.append(.imageFile(imageURL.path))
         }
+        // A video's frames (Gemma 4 / 3n take video as a sequence of frames; LiteRT-LM has no video type).
+        for url in extraImageURLs {
+            contents.append(.imageFile(url.path))
+        }
         if let audioURL {
             contents.append(.audioFile(audioURL.path))
         }
@@ -256,10 +264,10 @@ final class LiteRTLMBackend {
             }
 
             let textChunk = chunk.toString
-            let thinkingChunk = useThinking ? chunk.channels["thought"] : nil
+            let thinkingChunk = showThought ? chunk.channels["thought"] : nil
             let isThinking = thinkingChunk != nil && !thinkingChunk!.isEmpty
 
-            if useThinking && isThinking {
+            if showThought && isThinking {
                 if !sentThinkOpen {
                     currentOutput += "\u{200B}\u{200B}THINK\u{200B}\u{200B}"
                     sentThinkOpen = true
@@ -306,7 +314,7 @@ final class LiteRTLMBackend {
             print("⚠️ [LiteRTLMBackend] getBenchmarkInfo returned nil or threw")
         }
 
-        if useThinking && sentThinkOpen && !sentThinkClose {
+        if showThought && sentThinkOpen && !sentThinkClose {
             currentOutput += "\u{200B}\u{200B}ENDTHINK\u{200B}\u{200B}"
             onUpdate(currentOutput, finalTokens, finalTps)
         } else {
@@ -343,6 +351,34 @@ final class LiteRTLMBackend {
             .appendingPathComponent("LiteRTLM", isDirectory: true)
         try? FileManager.default.createDirectory(at: cacheURL, withIntermediateDirectories: true)
         return cacheURL.path
+    }
+
+    /// What a .litertlm says about itself: image and audio input, an MTP drafter, and its context size.
+    struct FileInfo: Sendable {
+        let vision: Bool
+        let audio: Bool
+        let mtp: Bool
+        let contextTokens: Int?
+        let thinking: Bool
+    }
+
+    /// Reads [FileInfo] from a .litertlm's metadata; nothing is loaded. Nil when LiteRT-LM cannot open the file.
+    nonisolated static func fileInfo(path: String) -> FileInfo? {
+        guard let info = ModelInfo(modelPath: path) else { return nil }
+        let inputs = info.inputModalities
+        let context = info.maxContextTokens()
+        let start = (try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)))
+            .flatMap { handle in defer { try? handle.close() }; return try? handle.read(upToCount: 262_144) } ?? Data()
+        return FileInfo(vision: inputs.vision, audio: inputs.audio,
+                        mtp: info.llm?.hasSpeculativeDecodingSupport() ?? false,
+                        contextTokens: context > 0 ? context : nil,
+                        thinking: (info.llm?.supportsThinking() ?? false) || LiteRTLMHeader.hasThinkingSwitch(start))
+    }
+
+    /// The context size a .litertlm file was built for, as LiteRT-LM reads it from the file; nil when it does not say.
+    nonisolated static func maxContextTokens(path: String) -> Int? {
+        guard let tokens = ModelInfo(modelPath: path)?.maxContextTokens(), tokens > 0 else { return nil }
+        return tokens
     }
 }
 

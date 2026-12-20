@@ -21,6 +21,7 @@
 #include "ggml-backend.h"
 #include "mtmd-helper.h"
 #include "mtmd.h"
+#include "llmhub_voice.h"
 
 #if defined(LLMHUB_VULKAN)
 #define LLAMA_JNI(name) Java_com_llmhub_llmhub_inference_LlamaCppVulkanNative_##name
@@ -60,6 +61,24 @@ bool g_backend_initialized = false;
 // Set when ggml fails to allocate a buffer. clip's warmup ignores a failed compute-buffer reserve
 // and then encodes into the missing buffer (null dereference), so the projector load checks this.
 std::atomic_bool g_alloc_failed{false};
+// The device of an LFM3 speech projector (its vision encoder, audio encoder and voice decoder), chosen apart from the
+// text model's: Live Camera's Audio Backend. Empty is the CPU. Read by the next nativeLoadModel.
+std::string g_speech_projector_device;
+// A backend on the speech projector's device when the text model is elsewhere (see nativeLoadModel); freed after mtmd.
+ggml_backend_t g_projector_backend = nullptr;
+// Spoken conversation with an LFM3 speech model (LFM3-Audio, LFM3-Omni) on g_context/g_mtmd, see llmhub_voice.h.
+// Atomic so nativeStop can reach it without the lock.
+std::atomic<lhv_session *> g_voice{nullptr};
+std::string g_voice_text;
+std::vector<float> g_voice_pcm;
+
+void close_voice() {
+    lhv_session * voice = g_voice.exchange(nullptr);
+    if (voice != nullptr) lhv_session_free(voice);
+    g_voice_text.clear();
+    g_voice_pcm.clear();
+    if (g_context != nullptr) llama_set_embeddings(g_context, false);
+}
 
 void log_callback(ggml_log_level level, const char * text, void *) {
     int priority = ANDROID_LOG_DEBUG;
@@ -139,10 +158,15 @@ llama_token sample_next(const llama_vocab * vocab) {
 }
 
 void unload_model() {
+    close_voice();
     free_sampler();
     if (g_mtmd != nullptr) {
         mtmd_free(g_mtmd);
         g_mtmd = nullptr;
+    }
+    if (g_projector_backend != nullptr) {
+        ggml_backend_free(g_projector_backend);
+        g_projector_backend = nullptr;
     }
     if (g_context != nullptr) {
         llama_free(g_context);
@@ -324,14 +348,15 @@ LLAMA_JNI(nativeLoadModel)(
     llama_model_params model_params = llama_model_default_params();
 #if defined(LLMHUB_SNAPDRAGON) || defined(LLMHUB_VULKAN)
     const std::string requested_device = from_jstring(env, device_name);
-    ggml_backend_dev_t selected_device = ggml_backend_dev_by_name(requested_device.c_str());
-    if (selected_device == nullptr) {
+    // No device: the text model on the CPU, in this runtime only for a speech projector on its GPU or NPU.
+    ggml_backend_dev_t selected_device = requested_device.empty() ? nullptr : ggml_backend_dev_by_name(requested_device.c_str());
+    if (!requested_device.empty() && selected_device == nullptr) {
         __android_log_print(ANDROID_LOG_ERROR, TAG, "Requested accelerator unavailable: %s", requested_device.c_str());
         return 3;
     }
     ggml_backend_dev_t selected_devices[] = {selected_device, nullptr};
     model_params.devices = selected_devices;
-    model_params.n_gpu_layers = std::max(0, static_cast<int>(gpu_layers));
+    model_params.n_gpu_layers = selected_device == nullptr ? 0 : std::max(0, static_cast<int>(gpu_layers));
 #else
     (void) device_name;
     (void) gpu_layers;
@@ -360,13 +385,20 @@ LLAMA_JNI(nativeLoadModel)(
     // main thread for up to 1.5 s on the Tab S9+.
     context_params.abort_callback = [](void *) { return g_in_prompt.load() && g_stop.load(); };
     context_params.abort_callback_data = nullptr;
+    const std::string projector_path = from_jstring(env, mmproj_path);
+    // An LFM3 speech model's voice conversation transcribes each turn in a second sequence (llmhub_voice.h),
+    // which shares the cache with the conversation.
+    const bool speech_projector = !projector_path.empty() && mtmd_get_cap_from_file(projector_path.c_str()).gen_audio;
+    if (speech_projector) {
+        context_params.n_seq_max = 2;
+        context_params.kv_unified = true;
+    }
     g_context = llama_init_from_model(g_model, context_params);
     if (g_context == nullptr) {
         unload_model();
         return 2;
     }
 
-    const std::string projector_path = from_jstring(env, mmproj_path);
     if (!projector_path.empty()) {
         mtmd_helper_log_set(log_callback, nullptr);
         mtmd_context_params mtmd_params = mtmd_context_params_default();
@@ -375,10 +407,40 @@ LLAMA_JNI(nativeLoadModel)(
         // Keep the vision encoder on the same explicitly selected accelerator as the text model.
         // Without this, mtmd picks the first GPU backend (often OpenCL even for HTP0 requests).
         mtmd_params.device = selected_device;
-        __android_log_print(ANDROID_LOG_INFO, TAG, "Vision encoder device: %s", requested_device.c_str());
+        std::string projector_device = requested_device;
+        if (speech_projector) {
+            // An LFM3 speech projector runs where the user chose (Live Camera's Audio Backend, the CPU by default).
+            // On HTP0 its voice came out as noise on the Tab S9+ (the text was right); the owner keeps the choice.
+            projector_device = g_speech_projector_device;
+            mtmd_params.device = projector_device.empty() ? nullptr : ggml_backend_dev_by_name(projector_device.c_str());
+            if (!projector_device.empty() && mtmd_params.device == nullptr) {
+                __android_log_print(ANDROID_LOG_ERROR, TAG, "Requested audio accelerator unavailable: %s", projector_device.c_str());
+                unload_model();
+                return 4;
+            }
+            mtmd_params.use_gpu = mtmd_params.device != nullptr;
+            if (mtmd_params.device != nullptr && mtmd_params.device != selected_device) {
+                // Nothing has started this device yet: llama.cpp starts the text model's device when it creates the
+                // context, and mtmd allocates its weights before it makes its own backend. On a GPUOpenCL projector
+                // with the text model on HTP0 that weight allocation crashed (SIGSEGV in libggml-opencl, Tab S9+).
+                g_projector_backend = ggml_backend_dev_init(mtmd_params.device, nullptr);
+                if (g_projector_backend == nullptr) {
+                    __android_log_print(ANDROID_LOG_ERROR, TAG, "Audio accelerator did not start: %s", projector_device.c_str());
+                    unload_model();
+                    return 4;
+                }
+            }
+        }
+        __android_log_print(ANDROID_LOG_INFO, TAG, "%s device: %s", speech_projector ? "Speech projector" : "Vision encoder",
+                            mtmd_params.device == nullptr ? "CPU" : projector_device.c_str());
 #endif
         mtmd_params.n_threads = thread_count;
         mtmd_params.print_timings = true;
+        if (speech_projector) {
+            // LFM3 speech models see at most Live Camera's small frames (384 px, about 110 tokens); the vision encoder's
+            // working memory is sized for the largest image (LFM3 Omni: native resolution, up to 2,048 tokens).
+            mtmd_params.image_max_tokens = 256;
+        }
         g_alloc_failed = false;
         g_mtmd = mtmd_init_from_file(projector_path.c_str(), g_model, mtmd_params);
 #if defined(LLMHUB_SNAPDRAGON) || defined(LLMHUB_VULKAN)
@@ -389,7 +451,7 @@ LLAMA_JNI(nativeLoadModel)(
             // An NPU request never moves the encoder to the CPU: it fails the projector load instead.
             mtmd_free(g_mtmd);
             g_mtmd = nullptr;
-            if (requested_device.rfind("HTP", 0) == 0) {
+            if (projector_device.rfind("HTP", 0) == 0) {
                 __android_log_write(ANDROID_LOG_ERROR, TAG, "Vision encoder does not fit on the NPU");
             } else {
                 __android_log_write(ANDROID_LOG_WARN, TAG, "Vision encoder does not fit on the GPU; using the CPU for it");
@@ -399,7 +461,8 @@ LLAMA_JNI(nativeLoadModel)(
             }
         }
 #endif
-        if (g_mtmd == nullptr || !mtmd_support_vision(g_mtmd)) {
+        // A vision projector, or the audio projector of a speech model (LFM3-Audio has no vision).
+        if (g_mtmd == nullptr || !(mtmd_support_vision(g_mtmd) || mtmd_support_audio(g_mtmd))) {
             __android_log_print(
                 ANDROID_LOG_ERROR, TAG, "Failed to load vision projector: %s", projector_path.c_str());
             if (g_mtmd != nullptr) {
@@ -418,6 +481,12 @@ LLAMA_JNI(nativeLoadModel)(
         }
     }
     return 0;
+}
+
+extern "C" JNIEXPORT void JNICALL
+LLAMA_JNI(nativeSetSpeechProjectorDevice)(JNIEnv * env, jobject, jstring device_name) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    g_speech_projector_device = from_jstring(env, device_name);
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -460,6 +529,17 @@ LLAMA_JNI(nativeStartCompletion)(
 
     free_sampler();
     g_sampler = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    if (lhv_supports_speech(g_mtmd)) {
+        // An LFM3 speech model answers chat in text: it must not switch to speech (the model cards' text mode).
+        int32_t ids[4];
+        const int32_t n = lhv_speech_switch_tokens(llama_model_get_vocab(g_model), ids, 4);
+        std::vector<llama_logit_bias> bias;
+        for (int32_t i = 0; i < n; ++i) bias.push_back({ids[i], -INFINITY});
+        if (!bias.empty()) {
+            llama_sampler_chain_add(g_sampler, llama_sampler_init_logit_bias(
+                llama_vocab_n_tokens(llama_model_get_vocab(g_model)), static_cast<int32_t>(bias.size()), bias.data()));
+        }
+    }
     llama_sampler_chain_add(g_sampler, llama_sampler_init_top_k(std::max(1, static_cast<int32_t>(top_k))));
     llama_sampler_chain_add(g_sampler, llama_sampler_init_top_p(
         std::clamp(static_cast<float>(top_p), 0.0f, 1.0f), 1));
@@ -478,7 +558,8 @@ LLAMA_JNI(nativeStartCompletion)(
 
     const jsize image_count = image_path_array == nullptr ? 0 : env->GetArrayLength(image_path_array);
     if (image_count > 0) {
-        if (g_mtmd == nullptr || !mtmd_support_vision(g_mtmd)) return 6;
+        // Images need a vision projector; an LFM3 speech model's audio needs its audio encoder (mtmd reads WAV files).
+        if (g_mtmd == nullptr || !(mtmd_support_vision(g_mtmd) || mtmd_support_audio(g_mtmd))) return 6;
 
         std::vector<mtmd_helper_bitmap_wrapper> bitmap_wrappers;
         std::vector<const mtmd_bitmap *> bitmaps;
@@ -488,8 +569,11 @@ LLAMA_JNI(nativeStartCompletion)(
             auto path_value = static_cast<jstring>(env->GetObjectArrayElement(image_path_array, i));
             const std::string path = from_jstring(env, path_value);
             env->DeleteLocalRef(path_value);
+            // A video the app sampled itself (phones have no ffmpeg): mtmd picks its model's frames from it.
+            mtmd_helper_init_opt media_opt = mtmd_helper_init_opt_default();
+            media_opt.video_params.decoder = lhv_raw_video_decoder();
             mtmd_helper_bitmap_wrapper wrapper =
-                mtmd_helper_bitmap_init_from_file(g_mtmd, path.c_str(), false, mtmd_helper_init_opt_default());
+                mtmd_helper_bitmap_init_from_file(g_mtmd, path.c_str(), false, media_opt);
             if (wrapper.bitmap == nullptr) {
                 for (auto & loaded : bitmap_wrappers) {
                     mtmd_bitmap_free(loaded.bitmap);
@@ -644,6 +728,7 @@ LLAMA_JNI(nativeNextToken)(JNIEnv * env, jobject) {
 extern "C" JNIEXPORT void JNICALL
 LLAMA_JNI(nativeStop)(JNIEnv *, jobject) {
     g_stop.store(true);
+    lhv_stop(g_voice.load());
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -657,6 +742,7 @@ LLAMA_JNI(nativeReset)(JNIEnv *, jobject) {
 extern "C" JNIEXPORT void JNICALL
 LLAMA_JNI(nativeUnload)(JNIEnv *, jobject) {
     g_stop.store(true);
+    lhv_stop(g_voice.load());
     std::lock_guard<std::recursive_mutex> lock(g_mutex);
     unload_model();
 }
@@ -671,4 +757,375 @@ LLAMA_JNI(nativeDecodeSpeed)(JNIEnv *, jobject) {
 extern "C" JNIEXPORT jint JNICALL
 LLAMA_JNI(nativeModelEpoch)(JNIEnv *, jobject) {
     return g_epoch.load();
+}
+
+// Per-token hidden states (after the final norm) of a text, from a model loaded just for this call and freed
+// before returning, so it never touches the chat model (g_model). SANA-Video encodes its prompt with Gemma-2
+// this way. Returns n_tokens * n_embd floats, or null on failure. nativeInit must have run.
+extern "C" JNIEXPORT jfloatArray JNICALL
+LLAMA_JNI(nativeTokenEmbeddings)(JNIEnv * env, jobject, jstring model_path, jstring text, jint max_tokens, jint thread_count) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    if (!g_backend_initialized) return nullptr;
+    const std::string path = from_jstring(env, model_path);
+    const std::string input = from_jstring(env, text);
+    llama_model_params mparams = llama_model_default_params();
+    mparams.n_gpu_layers = 0;
+    llama_model * model = llama_model_load_from_file(path.c_str(), mparams);
+    if (model == nullptr) return nullptr;
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    std::vector<llama_token> tokens(static_cast<size_t>(std::max(8, (int) max_tokens + 8)));
+    int n = llama_tokenize(vocab, input.c_str(), (int32_t) input.size(), tokens.data(), (int32_t) tokens.size(), true, false);
+    if (n < 0) n = 0;
+    n = std::min(n, (int) max_tokens);
+    jfloatArray result = nullptr;
+    if (n > 0) {
+        llama_context_params cparams = llama_context_default_params();
+        cparams.n_ctx = std::max(64, n + 8);
+        cparams.n_batch = cparams.n_ctx;
+        cparams.n_ubatch = cparams.n_ctx;
+        cparams.n_threads = thread_count > 0 ? thread_count : 4;
+        cparams.n_threads_batch = cparams.n_threads;
+        cparams.embeddings = true;
+        cparams.pooling_type = LLAMA_POOLING_TYPE_NONE;
+        llama_context * ctx = llama_init_from_model(model, cparams);
+        if (ctx != nullptr) {
+            llama_batch batch = llama_batch_init(n, 0, 1);
+            for (int i = 0; i < n; i++) {
+                batch.token[i] = tokens[i];
+                batch.pos[i] = i;
+                batch.n_seq_id[i] = 1;
+                batch.seq_id[i][0] = 0;
+                batch.logits[i] = true;
+            }
+            batch.n_tokens = n;
+            if (llama_decode(ctx, batch) == 0) {
+                const int dim = llama_model_n_embd(model);
+                std::vector<float> out(static_cast<size_t>(n) * dim);
+                bool ok = true;
+                for (int i = 0; i < n && ok; i++) {
+                    const float * e = llama_get_embeddings_ith(ctx, i);
+                    if (e == nullptr) ok = false;
+                    else std::memcpy(out.data() + static_cast<size_t>(i) * dim, e, sizeof(float) * dim);
+                }
+                if (ok) {
+                    result = env->NewFloatArray(static_cast<jsize>(out.size()));
+                    if (result != nullptr) env->SetFloatArrayRegion(result, 0, static_cast<jsize>(out.size()), out.data());
+                }
+            }
+            llama_batch_free(batch);
+            llama_free(ctx);
+        }
+    }
+    llama_model_free(model);
+    return result;
+}
+
+// ---- Spoken conversation with an LFM3 speech model (llmhub_voice.h) ----
+// Results are llmhub_voice.h's LHV_* codes. The Kotlin side is LlamaCppVoiceSession.
+
+extern "C" JNIEXPORT jboolean JNICALL
+LLAMA_JNI(nativeSupportsSpeech)(JNIEnv *, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    return lhv_supports_speech(g_mtmd) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceOpen)(JNIEnv * env, jobject, jstring system_prompt, jboolean think_header) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    close_voice();
+    if (g_context == nullptr) return LHV_ERROR;
+    lhv_session * voice = lhv_session_create(g_context, g_mtmd, think_header ? 1 : 0);
+    if (voice == nullptr) return LHV_UNSUPPORTED;
+    g_voice.store(voice);
+    g_stop.store(false);
+    const std::string system = from_jstring(env, system_prompt);
+    return lhv_reset(voice, system.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceSetRepeatPenalty)(JNIEnv *, jobject, jfloat penalty, jint last_n) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr) return LHV_ERROR;
+    return lhv_set_repeat_penalty(voice, penalty, last_n);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceWarmup)(JNIEnv *, jobject, jint width, jint height) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr) return LHV_ERROR;
+    const auto start = std::chrono::steady_clock::now();
+    const int32_t result = lhv_warmup(voice, width, height);
+    __android_log_print(ANDROID_LOG_INFO, TAG, "Voice warm-up: %.0f ms, result %d",
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), result);
+    return result;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceReset)(JNIEnv * env, jobject, jstring system_prompt) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr) return LHV_ERROR;
+    g_stop.store(false);
+    const std::string system = from_jstring(env, system_prompt);
+    return lhv_reset(voice, system.c_str());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceAddTextTurn)(JNIEnv * env, jobject, jstring user_text, jstring assistant_text) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr) return LHV_ERROR;
+    const std::string user = from_jstring(env, user_text);
+    const std::string assistant = from_jstring(env, assistant_text);
+    return lhv_add_text_turn(voice, user.c_str(), assistant.c_str());
+}
+
+// pcm: mono F32 at 16 kHz. frames: RGB24 camera frames (widths[i] * heights[i] * 3 bytes), may be null. text: what the
+// user said, written down; when set the turn is the frames and this text instead of the audio (Live Camera).
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceUserTurn)(
+    JNIEnv * env, jobject, jfloatArray pcm, jobjectArray frames, jintArray widths, jintArray heights, jstring text) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr) return LHV_ERROR;
+    g_stop.store(false);
+    std::vector<float> samples(pcm != nullptr ? static_cast<size_t>(env->GetArrayLength(pcm)) : 0);
+    if (!samples.empty()) env->GetFloatArrayRegion(pcm, 0, static_cast<jsize>(samples.size()), samples.data());
+    const jsize n_frames = frames != nullptr ? env->GetArrayLength(frames) : 0;
+    std::vector<std::vector<uint8_t>> rgb(static_cast<size_t>(n_frames));
+    std::vector<lhv_frame> lframes;
+    if (n_frames > 0) {
+        std::vector<jint> w(static_cast<size_t>(n_frames)), h(static_cast<size_t>(n_frames));
+        env->GetIntArrayRegion(widths, 0, n_frames, w.data());
+        env->GetIntArrayRegion(heights, 0, n_frames, h.data());
+        for (jsize i = 0; i < n_frames; ++i) {
+            auto bytes = static_cast<jbyteArray>(env->GetObjectArrayElement(frames, i));
+            const jsize len = env->GetArrayLength(bytes);
+            if (len != w[i] * h[i] * 3) {
+                env->DeleteLocalRef(bytes);
+                return LHV_ERROR;
+            }
+            rgb[i].resize(static_cast<size_t>(len));
+            env->GetByteArrayRegion(bytes, 0, len, reinterpret_cast<jbyte *>(rgb[i].data()));
+            env->DeleteLocalRef(bytes);
+            lframes.push_back({rgb[i].data(), w[i], h[i]});
+        }
+    }
+    const int64_t start = now_us();
+    g_in_prompt.store(true);
+    std::string said;
+    if (text != nullptr) {
+        const char * chars = env->GetStringUTFChars(text, nullptr);
+        if (chars != nullptr) { said = chars; env->ReleaseStringUTFChars(text, chars); }
+    }
+    int32_t ret = text != nullptr
+        ? lhv_user_turn_text(voice, said.c_str(), lframes.data(), static_cast<int32_t>(lframes.size()))
+        : lhv_user_turn(voice, samples.data(), samples.size(), lframes.data(), static_cast<int32_t>(lframes.size()));
+    g_in_prompt.store(false);
+    if (ret == LHV_ERROR && g_stop.load()) ret = LHV_STOPPED;
+    double tokenize_ms = 0, eval_ms = 0;
+    lhv_last_media_timing(voice, &tokenize_ms, &eval_ms);
+    __android_log_print(ANDROID_LOG_INFO, TAG, "Voice turn: %.2f s audio, %d frames, prefill %.0f ms (tokenize %.0f ms, read %.0f ms), n_past %d, result %d",
+        samples.size() / 16000.0, static_cast<int>(lframes.size()), (now_us() - start) / 1000.0, tokenize_ms, eval_ms,
+        lhv_n_past(voice), ret);
+    return ret;
+}
+
+static bool g_reply_audio_seen = false;
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceRespondStart)(JNIEnv *, jobject, jint max_steps, jint mode) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr) return LHV_ERROR;
+    if (g_stop.load()) return LHV_STOPPED;
+    g_decode_start_us = now_us();
+    g_generated = 0;
+    g_reply_audio_seen = false;
+    const int32_t ret = lhv_respond_start_mode(voice, max_steps, mode);
+    // Timing of the reply's start (the first reply of a session was ~2 s slower to speak on HTP0).
+    __android_log_print(ANDROID_LOG_INFO, TAG, "Voice reply start (mode %d): %.0f ms, result %d", mode, (now_us() - g_decode_start_us) / 1000.0, ret);
+    return ret;
+}
+
+// One text token or audio frame; read its output with nativeVoiceText / nativeVoicePcm.
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceRespondStep)(JNIEnv *, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    g_voice_text.clear();
+    g_voice_pcm.clear();
+    if (voice == nullptr) return LHV_ERROR;
+    if (g_stop.load()) lhv_stop(voice);
+    const char * text = nullptr;
+    size_t text_len = 0;
+    const float * pcm = nullptr;
+    size_t n_pcm = 0;
+    const int64_t step_start = now_us();
+    const int32_t ret = lhv_respond_step(voice, &text, &text_len, &pcm, &n_pcm);
+    if (text_len > 0) g_voice_text.assign(text, text_len);
+    if (n_pcm > 0) g_voice_pcm.assign(pcm, pcm + n_pcm);
+    ++g_generated;
+    // The first steps of the reply and the step that brings its first audio, timed.
+    if (g_generated <= 3 || (n_pcm > 0 && !g_reply_audio_seen)) {
+        __android_log_print(ANDROID_LOG_INFO, TAG, "Voice reply step %d: %.0f ms (%s), %.0f ms since reply start",
+            g_generated, (now_us() - step_start) / 1000.0, n_pcm > 0 ? "audio" : (text_len > 0 ? "text" : "none"),
+            (now_us() - g_decode_start_us) / 1000.0);
+    }
+    if (n_pcm > 0) g_reply_audio_seen = true;
+    return ret;
+}
+
+// Ends a reply the caller stopped reading (cancelled), where it is.
+extern "C" JNIEXPORT void JNICALL
+LLAMA_JNI(nativeVoiceEndReply)(JNIEnv *, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_end_reply(g_voice.load());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+LLAMA_JNI(nativeVoiceText)(JNIEnv * env, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    if (g_voice_text.empty() || !valid_utf8(g_voice_text)) return nullptr;
+    return env->NewStringUTF(g_voice_text.c_str());
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+LLAMA_JNI(nativeVoicePcm)(JNIEnv * env, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    if (g_voice_pcm.empty()) return nullptr;
+    jfloatArray out = env->NewFloatArray(static_cast<jsize>(g_voice_pcm.size()));
+    if (out != nullptr) env->SetFloatArrayRegion(out, 0, static_cast<jsize>(g_voice_pcm.size()), g_voice_pcm.data());
+    return out;
+}
+
+// What was said in pcm (mono F32, 16 kHz), with LiquidAI's documented ASR prompt; null on failure. language: an English
+// language name, or null to detect it. sink (LlamaCppTextSink, may be null) gets the text as it is written.
+// The conversation is not touched.
+struct TextSinkCall {
+    JNIEnv * env;
+    jobject sink;
+    jmethodID on_text;
+};
+
+TextSinkCall text_sink(JNIEnv * env, jobject sink) {
+    TextSinkCall call{env, sink, nullptr};
+    if (sink != nullptr) {
+        jclass cls = env->GetObjectClass(sink);
+        call.on_text = env->GetMethodID(cls, "onText", "(Ljava/lang/String;)V");
+        env->DeleteLocalRef(cls);
+    }
+    return call;
+}
+
+void text_sink_call(const char * text, void * user_data) {
+    auto * c = static_cast<TextSinkCall *>(user_data);
+    if (c->sink == nullptr || c->on_text == nullptr) return;
+    jstring piece = c->env->NewStringUTF(text);
+    c->env->CallVoidMethod(c->sink, c->on_text, piece);
+    c->env->DeleteLocalRef(piece);
+    if (c->env->ExceptionCheck()) c->env->ExceptionClear();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+LLAMA_JNI(nativeVoiceTranscribe)(JNIEnv * env, jobject, jfloatArray pcm, jstring language, jobject sink) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr || pcm == nullptr) return nullptr;
+    g_stop.store(false);
+    std::vector<float> samples(static_cast<size_t>(env->GetArrayLength(pcm)));
+    env->GetFloatArrayRegion(pcm, 0, static_cast<jsize>(samples.size()), samples.data());
+    const std::string lang = from_jstring(env, language);
+    TextSinkCall call{env, sink, nullptr};
+    if (sink != nullptr) {
+        jclass cls = env->GetObjectClass(sink);
+        call.on_text = env->GetMethodID(cls, "onText", "(Ljava/lang/String;)V");
+        env->DeleteLocalRef(cls);
+    }
+    auto on_text = [](const char * text, void * user_data) {
+        auto * c = static_cast<TextSinkCall *>(user_data);
+        if (c->sink == nullptr || c->on_text == nullptr) return;
+        jstring piece = c->env->NewStringUTF(text);
+        c->env->CallVoidMethod(c->sink, c->on_text, piece);
+        c->env->DeleteLocalRef(piece);
+        if (c->env->ExceptionCheck()) c->env->ExceptionClear();
+    };
+    std::vector<char> buf(1 << 16);
+    const int64_t start = now_us();
+    const int32_t n = lhv_transcribe(voice, samples.data(), samples.size(), lang.empty() ? nullptr : lang.c_str(),
+        sink != nullptr ? +on_text : nullptr, &call, buf.data(), buf.size());
+    double tokenize_ms = 0, eval_ms = 0;
+    lhv_last_media_timing(voice, &tokenize_ms, &eval_ms);
+    __android_log_print(ANDROID_LOG_INFO, TAG, "Voice transcription: %.2f s audio in %.0f ms (tokenize %.0f ms, read %.0f ms), result %d",
+        samples.size() / 16000.0, (now_us() - start) / 1000.0, tokenize_ms, eval_ms, n);
+    if (n < 0) return nullptr;
+    std::string text(buf.data(), static_cast<size_t>(n));
+    if (!valid_utf8(text)) return nullptr;
+    return env->NewStringUTF(text.c_str());
+}
+
+// Live transcription with LFM3 Audio (LiveASR, llmhub_voice.h). sink (LlamaCppTextSink) gets the text as it is written.
+extern "C" JNIEXPORT jboolean JNICALL
+LLAMA_JNI(nativeLiveAsrSupported)(JNIEnv *, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    return lhv_live_asr_supported(g_voice.load()) ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeLiveAsrStart)(JNIEnv *, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr) return LHV_ERROR;
+    g_stop.store(false);
+    return lhv_live_asr_start(voice);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeLiveAsrPush)(JNIEnv * env, jobject, jfloatArray pcm, jobject sink) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr || pcm == nullptr) return LHV_ERROR;
+    std::vector<float> samples(static_cast<size_t>(env->GetArrayLength(pcm)));
+    env->GetFloatArrayRegion(pcm, 0, static_cast<jsize>(samples.size()), samples.data());
+    TextSinkCall call = text_sink(env, sink);
+    return lhv_live_asr_push(voice, samples.data(), samples.size(), text_sink_call, &call);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeLiveAsrFinish)(JNIEnv * env, jobject, jobject sink) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    if (voice == nullptr) return LHV_ERROR;
+    TextSinkCall call = text_sink(env, sink);
+    return lhv_live_asr_finish(voice, text_sink_call, &call);
+}
+
+extern "C" JNIEXPORT void JNICALL
+LLAMA_JNI(nativeLiveAsrCancel)(JNIEnv *, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_live_asr_cancel(g_voice.load());
+}
+
+extern "C" JNIEXPORT jint JNICALL
+LLAMA_JNI(nativeVoiceSampleRate)(JNIEnv *, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    return lhv_output_sample_rate(g_voice.load());
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+LLAMA_JNI(nativeVoiceContextUse)(JNIEnv * env, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    lhv_session * voice = g_voice.load();
+    jint values[2] = {lhv_n_past(voice), lhv_n_ctx(voice)};
+    jintArray out = env->NewIntArray(2);
+    if (out != nullptr) env->SetIntArrayRegion(out, 0, 2, values);
+    return out;
+}
+
+extern "C" JNIEXPORT void JNICALL
+LLAMA_JNI(nativeVoiceClose)(JNIEnv *, jobject) {
+    std::lock_guard<std::recursive_mutex> lock(g_mutex);
+    close_voice();
 }

@@ -164,6 +164,20 @@ object AsrModels {
     const val ACFT_SMALL_SIZE = 286931488L
 
     /**
+     * Cohere Transcribe 2 and its nano version (English, verbatim mode with punctuation), litert-community's
+     * `.litertlm` conversions in LiteRT-LM's Whisper speech-to-text form, 30-second window, run by the
+     * AudioTranscriber task like the Whisper bundles.
+     */
+    const val COHERE_NAME = "Cohere Transcribe 2 (LiteRT-LM)"
+    const val COHERE_URL =
+        "https://huggingface.co/litert-community/cohere-transcribe-2.0/resolve/916e66e6cb8539c1b169464efbd2406be4a97a76/cohere-transcribe-2.0_int8.litertlm"
+    const val COHERE_SIZE = 2150788112L
+    const val COHERE_NANO_NAME = "Cohere Transcribe 2 Nano (LiteRT-LM)"
+    const val COHERE_NANO_URL =
+        "https://huggingface.co/litert-community/cohere-transcribe-2.0-nano/resolve/f5426b1e94ab3f4db66fda8fcbe473b39b5b6e4a/cohere-transcribe-2.0-nano_int8.litertlm"
+    const val COHERE_NANO_SIZE = 451279680L
+
+    /**
      * Recognizers that can transcribe while recording, with text arriving every few seconds or sooner:
      * Parakeet TDT streams with state between 5-second windows, Moonshine works in 5-second windows and ML Kit
      * is a streaming recognizer. The Whisper models wait for a 10 or 30-second window, and the Parakeet NPU
@@ -184,6 +198,24 @@ object AsrModels {
 
     fun isMlKit(model: LLMModel?) = model?.modelFormat == MLKIT_FORMAT
     fun isMlKitAdvanced(model: LLMModel) = model.url == MLKIT_ADVANCED_URL
+
+    /**
+     * The ML Kit recognizers the system had ready when AI Models last asked (or after their download). Settings reads
+     * this to show the AI Chat dictation choice only when more than one is ready, without asking the system itself.
+     */
+    fun mlKitReadyNames(context: android.content.Context): Set<String> =
+        context.getSharedPreferences(MLKIT_PREFS, android.content.Context.MODE_PRIVATE)
+            .getStringSet(MLKIT_READY_KEY, emptySet()).orEmpty()
+
+    fun setMlKitReady(context: android.content.Context, name: String, ready: Boolean) {
+        val prefs = context.getSharedPreferences(MLKIT_PREFS, android.content.Context.MODE_PRIVATE)
+        val current = prefs.getStringSet(MLKIT_READY_KEY, emptySet()).orEmpty()
+        val next = if (ready) current + name else current - name
+        if (next != current) prefs.edit().putStringSet(MLKIT_READY_KEY, next).apply()
+    }
+
+    private const val MLKIT_PREFS = "mlkit_asr"
+    private const val MLKIT_READY_KEY = "ready_names"
     /** Whisper on whisper.cpp: one ggml model file from ggerganov/whisper.cpp, pinned to a commit. */
     const val WHISPER_CPP_FORMAT = "whisper_cpp"
     const val WHISPER_CPP_BASE_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1"
@@ -195,7 +227,7 @@ object AsrModels {
      * Tab S9+ it made Large-v3-Turbo 5 to 25 times faster than the CPU. The Adreno GPU (OpenCL) ran Whisper
      * correctly but 17 times slower than the CPU, so it is not offered.
      */
-    fun whisperNpuAvailable() = DeviceInfo.isLlamaCppHexagonSupported()
+    fun whisperNpuAvailable() = DeviceInfo.isWhisperHexagonSupported()
 
     /**
      * Whisper on the GPU through ggml's Vulkan backend, on the same chips as GGUF LLMs on Vulkan. Against the CPU it
@@ -222,8 +254,8 @@ object AsrModels {
 
     fun isGraniteSpeech(model: LLMModel?) = model?.name == GRANITE_SPEECH_NAME
 
-    /** Parakeet Ultra as plain LiteRT graphs (int8 for the CPU, float16 for the GPU), run by ParakeetUltraEngine. */
-    fun isParakeetUltra(model: LLMModel?) = ParakeetUltraModel.isModel(model?.name)
+    /** Parakeet Ultra and Bark 3.0 as plain LiteRT graphs (int8 for the CPU, float16 for the GPU and NPUs), run by ParakeetUltraEngine. */
+    fun isParakeetUltra(model: LLMModel?) = ParakeetLiteRtFamilies.isModel(model?.name)
 
     /** Parakeet compiled ahead of time for one SoC's NPU: a bare `.tflite` run by ParakeetNpuEngine. */
     const val PARAKEET_NPU_FORMAT = "tflite"
@@ -240,6 +272,10 @@ object AsrModels {
     private const val PARAKEET_NPU_FIXED =
         "https://huggingface.co/timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU/resolve/ce9aa1ac52c81e167f80344fc60596df7e2c4dd2"
 
+    /** The same fixed graph compiled for the 8 Elite Gen 6 chips (QAIRT 2.52), pinned to the commit that added them. */
+    private const val PARAKEET_NPU_GEN6 =
+        "https://huggingface.co/timmyboy26/parakeet-tdt-0.6b-v3-LiteRT-NPU/resolve/97ca3b68f4efeb6b8974224f0488aed0eda9d99f"
+
     /** One NPU build: the file's SoC tag, the chip's name, the file size and the repo it comes from. */
     data class ParakeetNpuBuild(val tag: String, val chip: String, val sizeBytes: Long, val repo: String = PARAKEET_NPU_GOOGLE) {
         val name get() = "Parakeet TDT 0.6B v3 (NPU $chip)"
@@ -249,18 +285,21 @@ object AsrModels {
     // Every build here transcribed a spoken passage word for word on a real device, except Tensor G5,
     // which the owner asked to keep (it failed to load on a Pixel 10 with July 2025 firmware).
     //   Google's builds: Snapdragon 8 Gen 2 (Tab S9+), 8 Gen 3 (Galaxy S24), Tensor G6 (Pixel 11).
-    //   Our builds: Snapdragon 8 Elite (Galaxy S25), 8 Elite Gen 5 (Galaxy S26), Dimensity 9400
-    //   (Tab S11), Dimensity 9500 (Tab S12 Ultra). Google's builds for these four return NaN or a
-    //   constant from the encoder.
+    //   Our builds: Snapdragon 8 Elite (Galaxy S25), 8 Elite Gen 5 (Galaxy S26), Dimensity 9300
+    //   (Tab S10 Plus), Dimensity 9400 (Tab S11), Dimensity 9500 (Tab S12 Ultra). Google's builds for
+    //   the Snapdragon and Dimensity 9400/9500 chips return NaN or a constant from the encoder.
     // Left out: Snapdragon 8 Gen 1 fails with either build (167 s for 13 s of audio, empty transcript).
-    // Our builds for nine more MediaTek chips are in the repo but have not run on a device.
+    // Our builds for eight more MediaTek chips are in the repo but have not run on a device.
     val parakeetNpuBuilds = listOf(
         ParakeetNpuBuild("Qualcomm_SM8550", "Snapdragon 8 Gen 2", 1274838752L),
         ParakeetNpuBuild("Qualcomm_SM8650", "Snapdragon 8 Gen 3", 1274834656L),
         ParakeetNpuBuild("Qualcomm_SM8750", "Snapdragon 8 Elite", 1273652872L, PARAKEET_NPU_FIXED),
         ParakeetNpuBuild("Qualcomm_SM8850", "Snapdragon 8 Elite Gen 5", 1275852424L, PARAKEET_NPU_FIXED),
+        ParakeetNpuBuild("Qualcomm_SM8950", "Snapdragon 8 Elite Gen 6", 1274572656L, PARAKEET_NPU_GEN6),
+        ParakeetNpuBuild("Qualcomm_SM8975", "Snapdragon 8 Elite Extreme Gen 6", 1273642864L, PARAKEET_NPU_GEN6),
         ParakeetNpuBuild("Google_Tensor_G5", "Google Tensor G5", 1292830512L),
         ParakeetNpuBuild("Google_Tensor_G6", "Google Tensor G6", 1303768096L),
+        ParakeetNpuBuild("MediaTek_MT6989", "MediaTek Dimensity 9300", 1255862476L, PARAKEET_NPU_FIXED),
         ParakeetNpuBuild("MediaTek_MT6991", "MediaTek Dimensity 9400", 1255987308L, PARAKEET_NPU_FIXED),
         ParakeetNpuBuild("MediaTek_MT6993", "MediaTek Dimensity 9500", 1257704612L, PARAKEET_NPU_FIXED),
     )
@@ -269,6 +308,7 @@ object AsrModels {
     fun parakeetNpuBuild(soc: String): ParakeetNpuBuild? {
         val chip = soc.uppercase().replace(Regex("[^A-Z0-9]"), "")
         return parakeetNpuBuilds.firstOrNull { build ->
+            if (build.tag == "Google_Tensor_G5" && !DeviceInfo.tensorNpuRuntimeReady()) return@firstOrNull false
             val id = build.tag.substringAfter('_').uppercase().replace("_", "")
             // Qualcomm appends a "P" to the same chip's faster bin; MediaTek adds a revision suffix.
             if (build.tag.startsWith("MediaTek")) chip.startsWith(id) else chip == id || chip == id + "P"

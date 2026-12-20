@@ -30,6 +30,8 @@ public enum ModelCategory: String, Codable, CaseIterable, Sendable {
     case imageUpscale = "Image Upscale"
     case asr = "ASR Models"
     case musicGeneration = "Music Generation"
+    case imageInpainting = "Image Inpainting"
+    case backgroundRemoval = "Background Removal"
 
     public var icon: String {
         switch self {
@@ -41,6 +43,8 @@ public enum ModelCategory: String, Codable, CaseIterable, Sendable {
         case .imageUpscale: return "sparkles"
         case .asr: return "waveform.and.mic"
         case .musicGeneration: return "music.note"
+        case .imageInpainting: return "eraser.fill"
+        case .backgroundRemoval: return "person.and.background.dotted"
         }
     }
 
@@ -54,6 +58,8 @@ public enum ModelCategory: String, Codable, CaseIterable, Sendable {
         case .imageUpscale: return "image_upscale_models"
         case .asr: return "asr_models"
         case .musicGeneration: return "music_generation_models"
+        case .imageInpainting: return "image_inpainting_models_title"
+        case .backgroundRemoval: return "bg_removal_models_title"
         }
     }
 
@@ -67,6 +73,8 @@ public enum ModelCategory: String, Codable, CaseIterable, Sendable {
         case .imageUpscale: return "image_upscale_models_description"
         case .asr: return "asr_models_description"
         case .musicGeneration: return "music_generation_models_description"
+        case .imageInpainting: return "image_inpainting_models_description"
+        case .backgroundRemoval: return "bg_removal_models_description"
         }
     }
 }
@@ -177,6 +185,24 @@ public struct AIModel: Identifiable, Codable, Sendable {
             && (name.lowercased().contains("gemma 4") || name.lowercased().contains("gemma-4") || name.lowercased().contains("gemma_4"))
     }
 
+    /// LiquidAI's LFM3 speech models (LFM3 Audio 2B, LFM3 Omni 2B, GGUF): they hear audio and answer with interleaved
+    /// text and speech through their projector (llmhub_voice.h). Not the projector entries themselves.
+    public var isLfm3Speech: Bool {
+        let n = name.lowercased()
+        return modelFormat == .gguf && !isDependencyOnly && !n.contains("projector")
+            && n.range(of: "lfm3[ _-](audio|omni)", options: .regularExpression) != nil
+    }
+
+    /// The longest recording an LFM3 speech model takes at once, everywhere it hears audio (Transcriber, VibeVoice,
+    /// Live Camera, AI Chat): what its context holds, about 12.5 positions a second, leaving 1K for the rest of the
+    /// prompt and the reply, at most 10 minutes. Same as Android (lfm3AudioLimitMs).
+    public static func lfm3AudioLimitSeconds(contextSize: Int?) -> Double {
+        min(Double(max(256, (contextSize ?? 4096) - 1024)) / 12.5, 600)
+    }
+
+    /// LFM3 Omni 2B: an LFM3 speech model that also sees images (Live Camera).
+    public var isLfm3Omni: Bool { isLfm3Speech && name.lowercased().contains("omni") }
+
     public var isWhisperModel: Bool {
         category == .asr && modelFormat == .task
     }
@@ -276,10 +302,8 @@ public struct ModelData {
             let relativeSuffix = String(storedPath[marker.upperBound...])
             return docsDir.appendingPathComponent("ImportedModels").appendingPathComponent(relativeSuffix).path
         }
-        if let marker = storedPath.range(of: "/Documents/RunAnywhere/") {
-            let relativeSuffix = String(storedPath[marker.upperBound...])
-            return docsDir.appendingPathComponent("RunAnywhere").appendingPathComponent(relativeSuffix).path
-        }
+        // Models moved from Documents/RunAnywhere/Models/<engine>/<id>/ to Application Support/Models/<id>/.
+        if let moved = ModelStorage.reroot(storedPath) { return moved }
         return storedPath
     }
 
@@ -379,25 +403,24 @@ public struct ModelData {
         )
     }
 
+    /// The files of a Draw Things model (weights, text encoders, VAE) that are not in the models folder.
+    public static func missingDrawThingsFiles(_ model: AIModel) -> [String] {
+        // Bundled community models must be resolved before querying ModelZoo's mapping.
+        _ = try? MediaGenerationEnvironment.default.resolveModel(model.id, offline: true)
+        let allFiles: [String]
+        if let specification = ModelZoo.specificationForModel(model.id) {
+            var seen = Set<String>()
+            allFiles = ModelZoo.filesToDownload(specification).map(\.file).filter { seen.insert($0).inserted }
+        } else {
+            allFiles = [model.id]
+        }
+        // filePathForModelDownloaded checks the shared models folder and the older app folders.
+        return allFiles.filter { !FileManager.default.fileExists(atPath: ModelZoo.filePathForModelDownloaded($0)) }
+    }
+
     public static func isModelFullyAvailableLocally(_ model: AIModel) -> Bool {
         if model.modelFormat == .drawthings {
-            // Bundled community models must be resolved before querying ModelZoo's mapping.
-            _ = try? MediaGenerationEnvironment.default.resolveModel(model.id, offline: true)
-            let allFiles: [String]
-            if let specification = ModelZoo.specificationForModel(model.id) {
-                var seen = Set<String>()
-                allFiles = ModelZoo.filesToDownload(specification).map(\.file).filter { seen.insert($0).inserted }
-            } else {
-                allFiles = [model.id]
-            }
-            for f in allFiles {
-                // Use filePathForModelDownloaded which checks AppSupport AND legacy Documents path
-                let filePath = ModelZoo.filePathForModelDownloaded(f)
-                if !FileManager.default.fileExists(atPath: filePath) {
-                    return false
-                }
-            }
-            return true
+            return missingDrawThingsFiles(model).isEmpty
         }
 
         if model.source == "Custom" {
@@ -417,7 +440,7 @@ public struct ModelData {
                 return true
             }
             // For HF-downloaded custom models, check the legacy model storage directory.
-            if let dir = try? SimplifiedFileManager.shared.getModelFolderURL(
+            if let dir = SimplifiedFileManager.shared.existingModelFolderURL(
                 modelId: model.id, framework: model.inferenceFramework
             ), FileManager.default.fileExists(atPath: dir.path) {
                 let status = localFileStatus(in: dir, for: model)
@@ -428,7 +451,7 @@ public struct ModelData {
             return false
         }
 
-        if let runAnywhereDir = try? SimplifiedFileManager.shared.getModelFolderURL(
+        if let runAnywhereDir = SimplifiedFileManager.shared.existingModelFolderURL(
             modelId: model.id,
             framework: model.inferenceFramework
         ), FileManager.default.fileExists(atPath: runAnywhereDir.path) {
@@ -462,13 +485,6 @@ public struct ModelData {
             }
         }
         return all
-    }
-
-    /// iOS may relocate the app container between launches, changing the UUID in
-    /// absolute paths. Re-root stored paths to the current Documents directory so
-    /// imported models survive across restarts.
-    private static func fixUpCustomModelPaths(_ model: AIModel) -> AIModel {
-        normalizeCustomModel(model)
     }
 
 // AUTO-GENERATED from android ModelData.kt: GGUF + ONNX models only
@@ -3040,6 +3056,71 @@ public static let models: [AIModel] = [
         modelFormat: .gguf,
         additionalFiles: []
     ),
+    // MARK: - LFM3 speech models (LiquidAI GGUF): audio in, interleaved text and 24 kHz speech out (llmhub_voice.h)
+    AIModel(
+        name: "LFM3 Audio 2B (Q4_0)",
+        description: "LiquidAI's LFM3 Audio 2B speech model. Hears your voice and answers out loud in VibeVoice, no separate speech recognizer or voice needed. Voice chat in English, speech recognition and synthesis in 18 languages. Requires its audio projector. 32k context. LFM Open License v1.0. (1.05GB)",
+        url: "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad/LFM3-Audio-2B-Q4_0.gguf?download=true",
+        category: .multimodal,
+        sizeBytes: 1049613856,
+        source: "LiquidAI",
+        supportsVision: false,
+        supportsAudio: true,
+        supportsThinking: true,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 3, recommendedRamGB: 4),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "LFM3 Audio 2B (Audio Projector, Q8_0)",
+        description: "Audio projector for LFM3 Audio 2B: the audio encoder and the speech decoder. Download this to talk with the model. LFM Open License v1.0. (304MB)",
+        url: "https://huggingface.co/LiquidAI/LFM3-Audio-2B-GGUF/resolve/39670cb5c42e9c4bfe046519ba7ffbe47f9552ad/mmproj-LFM3-Audio-2B-Q8_0.gguf?download=true",
+        category: .multimodal,
+        sizeBytes: 303811840,
+        source: "LiquidAI",
+        supportsVision: false,
+        supportsAudio: true,
+        supportsThinking: false,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 1, recommendedRamGB: 2),
+        contextWindowSize: 0,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "LFM3 Omni 2B (Q4_0)",
+        description: "LiquidAI's LFM3 Omni 2B model. Sees images and video, hears audio, and answers in text or out loud. Powers Live Camera and VibeVoice. Requires its projector. 32k context. LFM Open License v1.0. (1.05GB)",
+        url: "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/LFM3-Omni-2B-Q4_0.gguf?download=true",
+        category: .multimodal,
+        sizeBytes: 1049617920,
+        source: "LiquidAI",
+        supportsVision: true,
+        supportsAudio: true,
+        supportsThinking: false,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 3, recommendedRamGB: 4),
+        contextWindowSize: 32768,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
+    AIModel(
+        name: "LFM3 Omni 2B (Vision Projector, Q8_0)",
+        description: "Projector for LFM3 Omni 2B: the vision and audio encoders and the speech decoder. Download this for image, audio and speech. LFM Open License v1.0. (507MB)",
+        url: "https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF/resolve/d508b88f08a5b4286f2d2805a6a8d69a0ff44c72/mmproj-LFM3-Omni-2B-Q8_0.gguf?download=true",
+        category: .multimodal,
+        sizeBytes: 506842528,
+        source: "LiquidAI",
+        supportsVision: true,
+        supportsAudio: true,
+        supportsThinking: false,
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 1, recommendedRamGB: 2),
+        contextWindowSize: 0,
+        modelFormat: .gguf,
+        additionalFiles: []
+    ),
     // MARK: - LFM-2.5 VL 3B Models (LiquidAI Vision-Language GGUF)
     AIModel(
         name: "LFM-2.5 VL 3B (Q4_0)",
@@ -5116,6 +5197,49 @@ public static let models: [AIModel] = [
             "https://huggingface.co/google/magenta-realtime-2/resolve/010aa0dcb0dfd27b24f0ad07b4dad63e8f9521cc/resources/musiccoca/pretrained_vector_quantizer.tflite",
             "https://huggingface.co/google/magenta-realtime-2/resolve/010aa0dcb0dfd27b24f0ad07b4dad63e8f9521cc/resources/musiccoca/spm.model"
         ]
+    ),
+
+    // MARK: - Object Eraser (LiteRT, same files as Android)
+    AIModel(
+        id: "migan_512_quick",
+        name: "MI-GAN 512 (Quick)",
+        description: "MI-GAN 512 (Places2) object eraser powered by LiteRT. Fast fill for small objects, GPU with automatic CPU fallback. Works on all devices. ~16 MB download.",
+        url: "https://huggingface.co/litert-community/MI-GAN-512-Places2-LiteRT/resolve/179a35d8e8a518f6253f9c42fc9b412c6438cf7c/migan_fp16.tflite",
+        category: .imageInpainting,
+        sizeBytes: 16_312_640,
+        source: "litert-community/MI-GAN-512-Places2-LiteRT (Picsart AI Research, MIT)",
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 3, recommendedRamGB: 4),
+        contextWindowSize: 0,
+        modelFormat: .tflite
+    ),
+    AIModel(
+        id: "big_lama_512_hd",
+        name: "Big LaMa 512 (HD)",
+        description: "Big LaMa 512 object eraser powered by LiteRT. Better fill for larger objects, GPU with automatic CPU fallback (slow on CPU). ~104 MB download.",
+        url: "https://huggingface.co/Dineshsoudagar/big-lama-512-LiteRT/resolve/32e8ffaa7149aa2d679e0f5bb821b41ece9b5a04/lama_512_fp16.tflite",
+        category: .imageInpainting,
+        sizeBytes: 104_462_512,
+        source: "Dineshsoudagar/big-lama-512-LiteRT (Samsung AI Center LaMa, Apache-2.0)",
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 4, recommendedRamGB: 6),
+        contextWindowSize: 0,
+        modelFormat: .tflite
+    ),
+
+    // MARK: - Background Remover (LiteRT, same file as Android)
+    AIModel(
+        id: "ormbg_1024",
+        name: "ormbg 1024",
+        description: "ormbg (ISNet) background remover powered by LiteRT. Cuts out the subject of a photo at 1024 x 1024, GPU with automatic CPU fallback (slow on CPU). ~176 MB download.",
+        url: "https://huggingface.co/litert-community/ormbg-LiteRT/resolve/8dfdacc4ebceafd4d55195fdbd3baf8470610518/ormbg.tflite",
+        category: .backgroundRemoval,
+        sizeBytes: 176_240_148,
+        source: "litert-community/ormbg-LiteRT (schirrmacher/ormbg, Apache-2.0)",
+        supportsGpu: true,
+        requirements: ModelRequirements(minRamGB: 4, recommendedRamGB: 6),
+        contextWindowSize: 0,
+        modelFormat: .tflite
     )
 ]
 }

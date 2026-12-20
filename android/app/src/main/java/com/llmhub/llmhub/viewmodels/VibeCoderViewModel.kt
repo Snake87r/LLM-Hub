@@ -15,6 +15,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.llmhub.llmhub.data.isLiteRtLmGemma4_12B
+import com.llmhub.llmhub.data.defaultLlmBackend
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.featureThinking
 import com.llmhub.llmhub.data.isGemma4GgufThinking
@@ -25,7 +27,7 @@ import com.llmhub.llmhub.data.ModelAvailabilityProvider
 import com.llmhub.llmhub.data.ModelConfig
 import com.llmhub.llmhub.data.ModelPreferences
 import com.llmhub.llmhub.inference.UnifiedInferenceService
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -123,7 +125,7 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
     
     private val inferenceService = (application as com.llmhub.llmhub.LlmHubApplication).inferenceService
     private val prefs = application.getSharedPreferences("vibe_coder_prefs", Context.MODE_PRIVATE)
-    private val modelPrefs = ModelPreferences(application)
+    private val modelPrefs = ModelPreferences(application, com.llmhub.llmhub.data.ConfigScope.VIBE_CODER)
 
     private val _codexEnabled = MutableStateFlow(prefs.getBoolean("codex_enabled", false))
     val codexEnabled = _codexEnabled.asStateFlow()
@@ -252,7 +254,7 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
             val update = codexMessageUpdater()
             var finalState = "failed"
             try {
-                loadModelInternal()
+                loadModelInternal(lazy = !_isModelLoaded.value)
                 check(_isModelLoaded.value) { "local_model_unavailable" }
                 val codexContextWindow = inferenceService.getLoadedContextSize() ?: _selectedMaxTokens.value
                 // Context capacity and one tool-response budget are different limits.
@@ -361,8 +363,8 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
     private val _selectedModel = MutableStateFlow<LLMModel?>(null)
     val selectedModel: StateFlow<LLMModel?> = _selectedModel.asStateFlow()
     
-    private val _selectedBackend = MutableStateFlow<LlmInference.Backend?>(null)
-    val selectedBackend: StateFlow<LlmInference.Backend?> = _selectedBackend.asStateFlow()
+    private val _selectedBackend = MutableStateFlow<LlmBackend?>(null)
+    val selectedBackend: StateFlow<LlmBackend?> = _selectedBackend.asStateFlow()
     
     // Optional selected NPU device id when user chooses NPU for GGUF
     private val _selectedNpuDeviceId = MutableStateFlow<String?>(null)
@@ -385,8 +387,6 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
     
     private val _isPlanning = MutableStateFlow(false)
     val isPlanning: StateFlow<Boolean> = _isPlanning.asStateFlow()
-    
-    private var currentSpec: String = ""
     
     // Generated code & metadata
     private val _generatedCode = MutableStateFlow("")
@@ -468,25 +468,25 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
         val savedTokens = prefs.getInt("max_tokens_${model.name}", minOf(4096, model.effectiveContextWindow(getApplication<Application>())))
         _selectedMaxTokens.value = savedTokens.coerceIn(1, model.effectiveContextWindow(getApplication<Application>()))
 
-        val isGemma4_12B = model.modelFormat == "litertlm" && (model.name.contains("Gemma-4 12B", ignoreCase = true) || model.name.contains("Gemma 4 12B", ignoreCase = true))
-        val defaultBackendName = if (model.modelFormat == "gguf") LlmInference.Backend.CPU.name else LlmInference.Backend.GPU.name
+        val isGemma4_12B = model.isLiteRtLmGemma4_12B()
+        val defaultBackendName = model.defaultLlmBackend().name
         val savedBackendName = prefs.getString("selected_backend_${model.name}", defaultBackendName)
         val restoredBackend = try {
-            LlmInference.Backend.valueOf(savedBackendName ?: defaultBackendName)
+            LlmBackend.valueOf(savedBackendName ?: defaultBackendName)
         } catch (_: IllegalArgumentException) {
-            LlmInference.Backend.valueOf(defaultBackendName)
+            LlmBackend.valueOf(defaultBackendName)
         }
         _selectedBackend.value = if (isGemma4_12B) {
-            LlmInference.Backend.GPU
+            LlmBackend.GPU
         } else if (model.supportsGpu) {
             restoredBackend
         } else {
-            LlmInference.Backend.CPU
+            LlmBackend.CPU
         }
 
         _selectedNpuDeviceId.value = if (isGemma4_12B) {
             null
-        } else if (_selectedBackend.value == LlmInference.Backend.GPU) {
+        } else if (_selectedBackend.value == LlmBackend.GPU) {
             prefs.getString("selected_npu_device_id_${model.name}", null)
         } else {
             null
@@ -737,7 +737,7 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
     /**
      * Select inference backend (GPU, CPU, etc.)
      */
-    fun selectBackend(backend: LlmInference.Backend, deviceId: String? = null) {
+    fun selectBackend(backend: LlmBackend, deviceId: String? = null) {
         if (_isModelLoaded.value) {
             unloadModel()
         }
@@ -764,15 +764,13 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
      */
     fun lfm3Thinking(model: LLMModel): Boolean = prefs.featureThinking(model, "enable_thinking", true)
 
+    /** Vibe Coder's saved context window for [model] (the sheet shows it when switching to that model). */
+    fun savedMaxTokens(model: LLMModel): Int = prefs.getInt("max_tokens_${model.name}", minOf(4096, model.contextWindowSize))
+
     fun setEnableThinking(enabled: Boolean) {
         _enableThinking.value = enabled
         saveSettings()
         applyGenerationParametersToService()
-    }
-
-    fun setPreferredLanguage(language: ProgrammingLanguage) {
-        _preferredLanguage.value = language
-        saveSettings()
     }
 
     fun openEditorFile(fileUri: String, fileName: String, content: String) {
@@ -793,18 +791,6 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
         _currentFolderUri.value = folderUri
         saveSettings()
         appendChat("assistant", "Opened folder workspace")
-    }
-
-    fun createNewEditorFile(fileName: String) {
-        _currentFileUri.value = null
-        _currentFileName.value = fileName
-        _generatedCode.value = ""
-        _codeLanguage.value = languageFromFileName(fileName)
-        _isDirty.value = false
-        _pendingProposal.value = null
-        recalculateContextUsage()
-        saveSettings()
-        appendChat("assistant", "Started new file: $fileName")
     }
 
     fun clearCurrentFileSession() {
@@ -875,36 +861,6 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
         persistActiveSession()
     }
 
-    fun applyPendingProposal() {
-        val proposal = _pendingProposal.value ?: return
-        val before = _generatedCode.value
-        if (!isSafeFullFileUpdate(before, proposal.code)) {
-            appendChat(
-                "assistant",
-                "Blocked apply: model output looks partial and would overwrite file. Please ask AI to return the complete file."
-            )
-            return
-        }
-        _generatedCode.value = proposal.code
-        _codeLanguage.value = languageFromFileName(_currentFileName.value)
-        _isDirty.value = true
-        recalculateContextUsage()
-        val changed = countChangedLines(before, proposal.code)
-        _editCheckpoints.value = (listOf(
-            EditCheckpoint(
-                prompt = proposal.prompt,
-                promptMessageId = proposal.promptMessageId,
-                beforeCode = before,
-                afterCode = proposal.code,
-                changedLines = changed
-            )
-        ) + _editCheckpoints.value).take(30)
-        _pendingProposal.value = null
-        saveSettings()
-        appendChat("assistant", "Applied proposed changes to editor.")
-        persistActiveSession()
-    }
-
     private fun applyAutoProposal(
         prompt: String,
         promptMessageId: String?,
@@ -940,13 +896,6 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
         persistActiveSession()
     }
 
-    fun discardPendingProposal() {
-        if (_pendingProposal.value != null) {
-            _pendingProposal.value = null
-            appendChat("assistant", "Discarded proposed changes.")
-        }
-    }
-
     fun revertLastCheckpoint() {
         val cp = _editCheckpoints.value.firstOrNull() ?: return
         _generatedCode.value = cp.beforeCode
@@ -957,11 +906,6 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
         saveSettings()
         appendChat("assistant", "Reverted last edit (${cp.changedLines} changed lines).")
         persistActiveSession()
-    }
-
-    fun resendLastPrompt() {
-        val last = _lastUserPrompt.value ?: return
-        generateCode(last)
     }
 
     fun editAndResendFromPrompt(promptMessageId: String, newPrompt: String) {
@@ -1104,8 +1048,28 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
         )
     }
     
-    suspend fun loadModelInternal() {
+    /**
+     * Loads the selected model. [lazy] is a load started by a request rather than by the sheet's Load button: it uses
+     * the model's saved settings, which are what the model sheet shows (backend, NPU device, GPU layers, thinking), so
+     * a choice saved for the model in another feature's sheet is not replaced by this feature's older copy.
+     */
+    suspend fun loadModelInternal(lazy: Boolean = false) {
         val model = _selectedModel.value ?: return
+        if (lazy) {
+            val saved = modelPrefs.getModelConfig(model.name)
+            val savedBackend = saved?.backend?.let { runCatching { LlmBackend.valueOf(it) }.getOrNull() }
+            val backend = when {
+                model.isLiteRtLmGemma4_12B() -> LlmBackend.GPU
+                !com.llmhub.llmhub.data.DeviceInfo.offersGpu(model) -> LlmBackend.CPU
+                savedBackend != null -> savedBackend
+                // Nothing saved yet: the sheet shows the model's default, so load that.
+                else -> model.defaultLlmBackend()
+            }
+            _selectedBackend.value = backend
+            _selectedNpuDeviceId.value = if (backend == LlmBackend.GPU && saved?.deviceId == "dev0") "dev0" else null
+            _selectedNGpuLayers.value = saved?.nGpuLayers?.takeIf { it != 999 }
+            if (saved != null && !model.isLfm3()) _enableThinking.value = saved.enableThinking
+        }
         // An agent's instructions, tools and history alone take about 3,000 tokens, so a small context
         // leaves no room for a reply; Codex and Claude Code modes load with at least CODEX_MIN_CONTEXT.
         val contextWindow = if (!agentModeOn()) _selectedMaxTokens.value
@@ -1178,13 +1142,6 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
     }
     
     /**
-     * Update the prompt input text
-     */
-    fun updatePromptInput(text: String) {
-        _promptInput.value = text
-    }
-    
-    /**
      * Generate code based on the user's prompt
      */
     fun generateCode(prompt: String) {
@@ -1226,7 +1183,7 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
             
             // Auto-load model if not loaded
             if (!_isModelLoaded.value) {
-                loadModelInternal()
+                loadModelInternal(lazy = true)
                 if (!_isModelLoaded.value) {
                     _isProcessing.value = false
                     return@launch
@@ -1281,7 +1238,7 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
 
                 // If MediaPipe reset the session during generation (typically token overflow),
                 // treat this response as invalid/partial and do NOT apply it to the editor.
-                if (codeChatId != null && inferenceService.wasSessionRecentlyReset(codeChatId)) {
+                if (inferenceService.wasSessionRecentlyReset(codeChatId)) {
                     handleSessionResetDuringGeneration(codeChatId)
                     return@launch
                 }
@@ -1369,8 +1326,8 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
                     Log.d("VibeCoderVM", "Suppressed error: $message")
                 }
             } finally {
-                // Reset parameters to defaults (null)
-                inferenceService.setGenerationParameters(null, null, null, null)
+                // The generation settings are set again before every request; clearing them here left the engine on
+                // its defaults (1024 output tokens) for any feature reusing the loaded model.
                 _isProcessing.value = false
                 _isPlanning.value = false
                 processingJob = null
@@ -1566,22 +1523,6 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
         }
         _isProcessing.value = false
         _isPlanning.value = false
-        try {
-            inferenceService.setGenerationParameters(null, null, null, null)
-        } catch (_: Exception) {
-        }
-    }
-    
-    /**
-     * Clear generated code
-     */
-    fun clearCode() {
-        _generatedCode.value = ""
-        _codeLanguage.value = CodeLanguage.UNKNOWN
-        _isDirty.value = true
-        _pendingProposal.value = null
-        recalculateContextUsage()
-        currentSpec = ""
     }
 
     /**
@@ -1659,102 +1600,6 @@ class VibeCoderViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setError(message: String) {
         _errorMessage.value = message
-    }
-    
-    /**
-     * Build the Architect Spec Prompt (Step 1)
-     * Simplified to a "Technical Assistant" role that generates a concise Requirements List.
-     */
-    private fun buildSpecPrompt(userRequest: String, currentCode: String): String {
-        val isRevision = currentCode.isNotBlank()
-        return """
-            You are a helpful Technical Assistant.
-            Your goal is to expand the user's request into a clear, concise list of functional requirements.
-
-            CONTEXT:
-            ${if (isRevision) "The user wants to MODIFY this existing code:\n$currentCode" else "This is a NEW project request."}
-
-            USER REQUEST: "$userRequest"
-
-            TASK:
-            1. Identify the core features needed.
-            2. List specific UI elements required (buttons, inputs, displays).
-            3. Define the basic logic flow (e.g., "User clicks -> Update Score").
-            4. Keep it brief and actionable.
-
-            OUTPUT FORMAT:
-            - Feature: [Description]
-            - UI: [Element]
-            - Logic: [Rule]
-
-            Output ONLY the list. Do not write code or introductions.
-            IMPORTANT: Respond in the same language as the user's request.
-        """.trimIndent()
-    }
-
-    /**
-     * Build the Developer Implementation Prompt (Step 2)
-     */
-    /**
-     * Build the Developer Implementation Prompt (Step 2 - New Project)
-     */
-    private fun buildImplementationPrompt(requirements: String): String {
-        val config = languagePromptConfig()
-            ?: throw IllegalStateException("Unsupported file extension for code generation")
-        val (languageName, targetRule, fenceLanguage) = config
-        return """
-            You are a senior software engineer.
-            Produce exactly what the user asked for as working code.
-            REQUIREMENTS:
-            $requirements
-
-            TARGET LANGUAGE: $languageName
-            TARGET RULE: $targetRule
-
-            RULES:
-            - Return only code in one markdown code block fenced as ```$fenceLanguage
-            - No explanations.
-            - Language in UI/messages must match user language.
-            - Include reset behavior where stateful interactions exist.
-        """.trimIndent()
-    }
-
-    /**
-     * Build the Developer Modification Prompt (Step 2 - Revision)
-     * Direct Code Modification skipping the Architect.
-     */
-    private fun buildModificationPrompt(userRequest: String, currentCode: String): String {
-        val config = languagePromptConfig()
-            ?: throw IllegalStateException("Unsupported file extension for code generation")
-        val (languageName, targetRule, fenceLanguage) = config
-        // Keep prompt size bounded to avoid context overflow during refine mode.
-        val maxChars = 12_000
-        val trimmedCode = if (currentCode.length > maxChars) {
-            currentCode.take(maxChars) + "\n\n/* ... truncated for prompt size ... */"
-        } else {
-            currentCode
-        }
-        return """
-            You are a senior software engineer.
-            Rewrite the full code to satisfy the user's modification request.
-            EXISTING CODE:
-            ```
-            $trimmedCode
-            ```
-            
-            USER REQUEST: "$userRequest"
-
-            TARGET LANGUAGE: $languageName
-            TARGET RULE: $targetRule
-
-            RULES:
-            - Return the full updated code, not a diff.
-            - Return only code in one markdown code block fenced as ```$fenceLanguage
-            - No explanations.
-            - Preserve existing behavior unless user asked to change it.
-            - Keep text/output language aligned with user request.
-            - If input code was truncated, infer missing parts conservatively and output a complete working file.
-        """.trimIndent()
     }
 
     /**

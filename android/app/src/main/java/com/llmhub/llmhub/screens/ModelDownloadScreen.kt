@@ -16,10 +16,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.foundation.text.ClickableText
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -36,7 +32,9 @@ import android.content.Intent
 import android.util.Log
 import androidx.lifecycle.ViewModelProvider
 import com.llmhub.llmhub.data.LLMModel
+import com.llmhub.llmhub.data.isSystemManaged
 import com.llmhub.llmhub.viewmodels.ModelDownloadViewModel
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import android.content.Context
 import android.app.ActivityManager
@@ -55,8 +53,6 @@ import com.llmhub.llmhub.data.isVideoGenerationModel
 import com.llmhub.llmhub.data.bundleDirectory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.llmhub.llmhub.imagegen.ImageExtrasStore
-import com.llmhub.llmhub.imagegen.imageExtraLabel
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
@@ -66,11 +62,11 @@ import android.view.WindowManager
 import androidx.compose.runtime.DisposableEffect
 
 enum class ModelFormat {
-    TASK, LITERTLM, GGUF, QNN_NPU, MNN_CPU
+    LITERTLM, GGUF
 }
 
 enum class DownloadCategory {
-    MULTIMODAL, TEXT, ASR, TTS, EMBEDDING, IMAGE_GENERATION, IMAGE_UPSCALE, IMAGE_INPAINTING, MUSIC_GENERATION, VIDEO_GENERATION
+    MULTIMODAL, TEXT, ASR, TTS, EMBEDDING, IMAGE_GENERATION, IMAGE_UPSCALE, IMAGE_INPAINTING, BG_REMOVAL, MUSIC_GENERATION, VIDEO_GENERATION
 }
 
 /**
@@ -102,7 +98,7 @@ private fun shouldShowNpuBadge(model: LLMModel): Boolean {
         "litert_npu" -> true
         com.llmhub.llmhub.data.AsrModels.PARAKEET_NPU_FORMAT -> com.llmhub.llmhub.data.AsrModels.isParakeetNpu(model)
         // LTX-Video QNN bundles always run on the Hexagon NPU
-        "ltxv_qnn" -> true
+        "ltxv_qnn", "ltxv_litert", "sana_litert" -> true
         else -> false
     }
 }
@@ -147,6 +143,8 @@ fun ModelDownloadScreen(
     val imageUpscaleGrouped = imageUpscaleModels.groupBy { it.name.substringBefore("(").trim() }
     val imageInpaintingModels = models.filter { it.category == com.llmhub.llmhub.data.InpaintModels.CATEGORY }
     val imageInpaintingGrouped = imageInpaintingModels.groupBy { it.name.substringBefore("(").trim() }
+    val bgRemovalModels = models.filter { it.category == com.llmhub.llmhub.data.BgRemovalModels.CATEGORY }
+    val bgRemovalGrouped = bgRemovalModels.groupBy { it.name.substringBefore("(").trim() }
     val musicGenModels = models.filter { it.category == "music_generation" }
     val musicGenGrouped = musicGenModels.groupBy { it.name.substringBefore("(").trim() }
     val videoGenModels = models.filter { it.isVideoGenerationModel() }
@@ -157,15 +155,18 @@ fun ModelDownloadScreen(
     // The storage choice is offered while an SD card is in, or while models are on one.
     val canChooseStorage = remember { com.llmhub.llmhub.data.ModelStorage.sdCardRoot(context) != null || com.llmhub.llmhub.data.ModelStorage.isOnSdCard(context) }
     var errorDialogInfo by remember { mutableStateOf<Pair<String, String>?>(null) }
-    val tabs = listOf(
+    // Phones whose catalog has no image generation model don't get the Image generation tab.
+    val offersImageGeneration = remember { ModelData.models.any { it.category == "image_generation" } }
+    val tabs = listOfNotNull(
         DownloadCategory.MULTIMODAL,
         DownloadCategory.TEXT,
         DownloadCategory.ASR,
         DownloadCategory.TTS,
         DownloadCategory.EMBEDDING,
-        DownloadCategory.IMAGE_GENERATION,
+        DownloadCategory.IMAGE_GENERATION.takeIf { offersImageGeneration },
         DownloadCategory.IMAGE_UPSCALE,
         DownloadCategory.IMAGE_INPAINTING,
+        DownloadCategory.BG_REMOVAL,
         DownloadCategory.MUSIC_GENERATION,
         DownloadCategory.VIDEO_GENERATION
     )
@@ -263,6 +264,7 @@ fun ModelDownloadScreen(
                         DownloadCategory.IMAGE_GENERATION -> stringResource(R.string.image_generation_models)
                         DownloadCategory.IMAGE_UPSCALE -> stringResource(R.string.image_upscale_models_title)
                         DownloadCategory.IMAGE_INPAINTING -> stringResource(R.string.image_inpainting_models_title)
+                        DownloadCategory.BG_REMOVAL -> stringResource(R.string.bg_removal_models_title)
                         DownloadCategory.MUSIC_GENERATION -> stringResource(R.string.music_generation_models)
                         DownloadCategory.VIDEO_GENERATION -> stringResource(R.string.video_generation_models)
                     }
@@ -275,6 +277,7 @@ fun ModelDownloadScreen(
                         DownloadCategory.IMAGE_GENERATION -> imageGenerationModels.size
                         DownloadCategory.IMAGE_UPSCALE -> imageUpscaleModels.size
                         DownloadCategory.IMAGE_INPAINTING -> imageInpaintingModels.size
+                        DownloadCategory.BG_REMOVAL -> bgRemovalModels.size
                         DownloadCategory.MUSIC_GENERATION -> musicGenModels.size
                         DownloadCategory.VIDEO_GENERATION -> videoGenModels.size
                     }
@@ -425,6 +428,23 @@ fun ModelDownloadScreen(
                             Text(stringResource(R.string.image_inpainting_models_description), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         imageInpaintingGrouped.forEach { (family, variants) ->
+                            item {
+                                ModelFamilyCard(
+                                    family = family,
+                                    variants = variants,
+                                    context = context,
+                                    viewModel = downloadViewModel,
+                                    isMultimodal = false,
+                                    onDownload = { downloadViewModel.downloadModel(it) }
+                                )
+                            }
+                        }
+                    }
+                    DownloadCategory.BG_REMOVAL -> {
+                        item {
+                            Text(stringResource(R.string.bg_removal_models_description), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        bgRemovalGrouped.forEach { (family, variants) ->
                             item {
                                 ModelFamilyCard(
                                     family = family,
@@ -610,10 +630,13 @@ private fun ModelFamilyCard(
                     .animateContentSize(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                variants.forEach { model ->
+                // A GGUF family with a Q4_0 build lists it first, marked as recommended.
+                val hasOtherVariants = variants.size > 1
+                variants.sortedBy { if (isRecommendedGgufVariant(it)) 0 else 1 }.forEach { model ->
                     ModelVariantItem(
                         model = model,
                         context = context,
+                        recommended = hasOtherVariants && isRecommendedGgufVariant(model),
                         onDownload = { onDownload(it) },
                         onCancel = { viewModel.cancelDownload(it) },
                         onPause = { viewModel.pauseDownload(it) },
@@ -627,10 +650,18 @@ private fun ModelFamilyCard(
     }
 }
 
+/** Plain Q4_0 (not the Q4_0_4_4 / Q4_0_4_8 / Q4_0_8_8 repacks). */
+private val PLAIN_Q4_0 = Regex("(?<![A-Za-z0-9])Q4_0(?![A-Za-z0-9_])", RegexOption.IGNORE_CASE)
+
+/** The plain Q4_0 build of a GGUF model: the recommended variant of its family. */
+private fun isRecommendedGgufVariant(model: LLMModel): Boolean =
+    model.modelFormat == "gguf" && PLAIN_Q4_0.containsMatchIn(model.name)
+
 @Composable
 private fun ModelVariantItem(
     model: LLMModel,
     context: Context,
+    recommended: Boolean = false,
     onDownload: (LLMModel) -> Unit,
     onCancel: (LLMModel) -> Unit,
     onPause: (LLMModel) -> Unit,
@@ -740,13 +771,26 @@ private fun ModelVariantItem(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = getModelDisplayName(model, context),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = getModelDisplayName(model, context),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (recommended) {
+                        StatusChip(
+                            text = stringResource(R.string.recommended_variant),
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                }
                 
                 when {
                     model.isDownloaded && model.source == "Custom" -> StatusChip(
@@ -793,7 +837,7 @@ private fun ModelVariantItem(
             ) {
                 IconWithLabel(
                     icon = Icons.Default.Storage,
-                    label = if (com.llmhub.llmhub.data.AsrModels.isMlKit(model)) stringResource(R.string.model_system_managed)
+                    label = if (model.isSystemManaged()) stringResource(R.string.model_system_managed)
                         else formatFileSize(model.sizeBytes),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -928,8 +972,8 @@ private fun ModelVariantItem(
                         }
                     }
                     
-                    // System-managed (ML Kit): nothing of ours on disk to export or delete.
-                    model.isDownloaded && com.llmhub.llmhub.data.AsrModels.isMlKit(model) -> Unit
+                    // System-managed (ML Kit, Gemini Nano): nothing of ours on disk to export or delete.
+                    model.isDownloaded && model.isSystemManaged() -> Unit
 
                     model.isDownloaded -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1197,8 +1241,8 @@ private fun resolveLocalModelFiles(model: LLMModel, context: Context): List<File
         return files.sortedBy { it.name.lowercase() }
     }
 
-    if (model.category == com.llmhub.llmhub.data.InpaintModels.CATEGORY) {
-        val dir = com.llmhub.llmhub.data.InpaintModels.modelDir(context, model)
+    if (com.llmhub.llmhub.data.SingleTfliteModels.handles(model)) {
+        val dir = com.llmhub.llmhub.data.SingleTfliteModels.modelDir(context, model)
         if (dir.exists() && dir.isDirectory) {
             files += dir.listFiles()?.filter { it.isFile } ?: emptyList()
         }
@@ -1346,7 +1390,7 @@ private fun getModelDisplayName(model: LLMModel, context: Context): String {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun ImportExternalModelDialog(
     onDismiss: () -> Unit,
@@ -1365,10 +1409,7 @@ internal fun ImportExternalModelDialog(
     var supportsGpu by remember { mutableStateOf(false) }
     var supportsMtp by remember { mutableStateOf(false) }
     var modelFormat by remember { mutableStateOf(ModelFormat.GGUF) }
-    // Image generation files (checkpoints, LoRAs, encoders, prompt lists) import into ImageExtrasStore instead.
-    var imageKind by remember { mutableStateOf<String?>(null) }
     var importingImageFile by remember { mutableStateOf(false) }
-    var contextWindowSize by remember { mutableStateOf("2048") }
     var huggingFaceQuery by remember { mutableStateOf("") }
     var huggingFaceResults by remember { mutableStateOf<List<com.llmhub.llmhub.viewmodels.HuggingFaceModelFile>>(emptyList()) }
     var selectedHuggingFaceModel by remember { mutableStateOf<com.llmhub.llmhub.viewmodels.HuggingFaceModelFile?>(null) }
@@ -1379,6 +1420,19 @@ internal fun ImportExternalModelDialog(
     
     var showError by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
+    val runHuggingFaceSearch: () -> Unit = {
+        coroutineScope.launch {
+            isSearchingHuggingFace = true
+            try {
+                huggingFacePage = 0
+                selectedHuggingFaceModel = null
+                selectedHuggingFaceProjector = null
+                huggingFaceResults = onSearchHuggingFace(huggingFaceQuery, modelFormat.name.lowercase(), 0)
+            }
+            catch (e: Exception) { showError = true; errorMessage = e.message ?: context.getString(R.string.huggingface_search_failed) }
+            isSearchingHuggingFace = false
+        }
+    }
     
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -1404,7 +1458,7 @@ internal fun ImportExternalModelDialog(
             Log.d("ModelImport", "Derived fileExtension: $fileExtension")
             
             // Validate file format
-            val allowedExtensions = imageKind?.let { kind -> ImageExtrasStore.extensions(kind) } ?: setOf("task", "litertlm", "gguf", "zip")
+            val allowedExtensions = setOf("litertlm", "gguf")
             if (fileExtension !in allowedExtensions) {
                 showError = true
                 errorMessage = context.getString(R.string.unsupported_file_format)
@@ -1412,7 +1466,6 @@ internal fun ImportExternalModelDialog(
             }
             
             selectedFileUri = it
-            if (imageKind != null && modelName.isBlank()) modelName = fileName.substringBeforeLast('.')
             // Show first few words of filename, max 20 characters
             selectedFileName = if (fileName.length > 20) {
                 fileName.take(20) + "..."
@@ -1477,12 +1530,45 @@ internal fun ImportExternalModelDialog(
                 )
             },
             text = {
+                // Up to 65% of the screen height (was a fixed 400 dp, which cut off the last option on tablets).
+                val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.65f).dp
                 LazyColumn(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier
-                        .heightIn(max = 400.dp)
+                        .heightIn(max = maxListHeight)
                         .clickable { keyboardController?.hide() }
                 ) {
+                // Format first, as chips that all show at once: it decides what the rest of the dialog asks for.
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = stringResource(R.string.model_format),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            ModelFormat.values().forEach { format ->
+                                FilterChip(
+                                    selected = modelFormat == format,
+                                    onClick = {
+                                        modelFormat = format
+                                        huggingFaceResults = emptyList()
+                                        huggingFacePage = 0
+                                        if (format != ModelFormat.GGUF) {
+                                            supportsVision = false
+                                            selectedVisionProjectorUri = null
+                                            selectedHuggingFaceProjector = null
+                                        }
+                                    },
+                                    label = { Text(format.name.lowercase()) }
+                                )
+                            }
+                        }
+                    }
+                }
                 item {
                     OutlinedTextField(
                         value = modelName,
@@ -1496,25 +1582,19 @@ internal fun ImportExternalModelDialog(
                     )
                 }
 
-                if (imageKind == null && (modelFormat == ModelFormat.GGUF || modelFormat == ModelFormat.LITERTLM)) item {
+                if (modelFormat == ModelFormat.GGUF || modelFormat == ModelFormat.LITERTLM) item {
                     OutlinedTextField(
                         value = huggingFaceQuery,
                         onValueChange = { huggingFaceQuery = it },
                         label = { Text(stringResource(R.string.search_huggingface)) },
+                        // Search from the keyboard's search key as well as the magnifier.
+                        singleLine = true,
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = {
+                            if (huggingFaceQuery.isNotBlank() && !isSearchingHuggingFace) runHuggingFaceSearch()
+                        }),
                         trailingIcon = {
-                            IconButton(onClick = {
-                                coroutineScope.launch {
-                                    isSearchingHuggingFace = true
-                                    try {
-                                        huggingFacePage = 0
-                                        selectedHuggingFaceModel = null
-                                        selectedHuggingFaceProjector = null
-                                        huggingFaceResults = onSearchHuggingFace(huggingFaceQuery, modelFormat.name.lowercase(), 0)
-                                    }
-                                    catch (e: Exception) { showError = true; errorMessage = e.message ?: context.getString(R.string.huggingface_search_failed) }
-                                    isSearchingHuggingFace = false
-                                }
-                            }, enabled = huggingFaceQuery.isNotBlank() && !isSearchingHuggingFace) {
+                            IconButton(onClick = { runHuggingFaceSearch() }, enabled = huggingFaceQuery.isNotBlank() && !isSearchingHuggingFace) {
                                 if (isSearchingHuggingFace) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 else Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search_huggingface))
                             }
@@ -1522,7 +1602,7 @@ internal fun ImportExternalModelDialog(
                     )
                 }
 
-                if (imageKind == null && (modelFormat == ModelFormat.GGUF || modelFormat == ModelFormat.LITERTLM)) {
+                if (modelFormat == ModelFormat.GGUF || modelFormat == ModelFormat.LITERTLM) {
                 val nonProjectorResults = huggingFaceResults.filter { !it.isProjector }
                 val pageSize = 10
                 val totalPages = ((nonProjectorResults.size + pageSize - 1) / pageSize).coerceAtLeast(1)
@@ -1620,61 +1700,11 @@ internal fun ImportExternalModelDialog(
                         }
                     }
                     
-                    item {
-                        Text(
-                            text = stringResource(R.string.download_models_from_litert_community),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    
-                    item {
-                        val context = LocalContext.current
-                        ClickableText(
-                            text = AnnotatedString(stringResource(R.string.litert_community_link)),
-                            style = TextStyle(
-                                color = MaterialTheme.colorScheme.primary,
-                                textDecoration = TextDecoration.Underline
-                            ),
-                            onClick = { offset ->
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://huggingface.co/litert-community"))
-                                context.startActivity(intent)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    
-                    item {
-                        Text(
-                            text = stringResource(R.string.download_image_models_from),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    
-                    item {
-                        val context = LocalContext.current
-                        ClickableText(
-                            text = AnnotatedString(stringResource(R.string.sd_models_link)),
-                            style = TextStyle(
-                                color = MaterialTheme.colorScheme.primary,
-                                textDecoration = TextDecoration.Underline
-                            ),
-                            onClick = { offset ->
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://huggingface.co/xororz/sd-qnn/tree/main"))
-                                context.startActivity(intent)
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    
-                    item {
+                    if (modelFormat == ModelFormat.GGUF) item {
                         Text(
                             text = stringResource(R.string.import_model_warning),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -1682,24 +1712,7 @@ internal fun ImportExternalModelDialog(
                 
                 // Show Vision option for GGUF and other text formats.
                 // For GGUF: show only the "Supports Vision" toggle (no GPU/audio toggles).
-                if (imageKind != null) {
-                    item {
-                        Text(
-                            text = stringResource(R.string.image_extras_android_help),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (imageKind in setOf("tags", "definitions", "translations")) item {
-                        Text(
-                            text = stringResource(R.string.image_extras_resource_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                } else if (modelFormat == ModelFormat.GGUF) {
+                if (modelFormat == ModelFormat.GGUF) {
                     item {
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1716,42 +1729,8 @@ internal fun ImportExternalModelDialog(
                             )
                         }
                     }
-                } else if (modelFormat != ModelFormat.QNN_NPU && modelFormat != ModelFormat.MNN_CPU) {
-                    // Existing behavior for TASK/LITERTLM and other text formats
-                    item {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = stringResource(R.string.supports_vision),
-                                modifier = Modifier.clickable { supportsVision = !supportsVision }
-                            )
-                            RadioButton(
-                                selected = supportsVision,
-                                onClick = { supportsVision = !supportsVision }
-                            )
-                        }
-                    }
-
-                    item {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = stringResource(R.string.supports_audio),
-                                modifier = Modifier.clickable { supportsAudio = !supportsAudio }
-                            )
-                            RadioButton(
-                                selected = supportsAudio,
-                                onClick = { supportsAudio = !supportsAudio }
-                            )
-                        }
-                    }
-
+                } else {
+                    // A .litertlm says itself whether it takes images and audio and has an MTP drafter (read on import).
                     item {
                         Row(
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1768,146 +1747,18 @@ internal fun ImportExternalModelDialog(
                             )
                         }
                     }
-
-                    if (modelFormat == ModelFormat.LITERTLM) {
-                        item {
-                            Row(
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.supports_mtp),
-                                    modifier = Modifier.clickable { supportsMtp = !supportsMtp }
-                                )
-                                RadioButton(
-                                    selected = supportsMtp,
-                                    onClick = { supportsMtp = !supportsMtp }
-                                )
-                            }
-                        }
-                    }
                 }
                 
-                item {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        var showFormatMenu by remember { mutableStateOf(false) }
-                        
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { showFormatMenu = true }
-                        ) {
-                            OutlinedTextField(
-                                value = imageKind?.let { imageExtraLabel(it) } ?: modelFormat.name.lowercase(),
-                                onValueChange = { },
-                                label = { Text(stringResource(R.string.model_format)) },
-                                readOnly = true,
-                                trailingIcon = {
-                                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                enabled = false,
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    disabledTextColor = MaterialTheme.colorScheme.onSurface,
-                                    disabledBorderColor = MaterialTheme.colorScheme.outline,
-                                    disabledLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    disabledTrailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            )
-                            
-                            DropdownMenu(
-                                expanded = showFormatMenu,
-                                onDismissRequest = { showFormatMenu = false }
-                            ) {
-                                ModelFormat.values().forEach { format ->
-                                    DropdownMenuItem(
-                                        text = { Text(format.name.lowercase()) },
-                                        onClick = {
-                                        modelFormat = format
-                                        imageKind = null
-                                        huggingFaceResults = emptyList()
-                                        huggingFacePage = 0
-                                        if (format != ModelFormat.GGUF) {
-                                            supportsVision = false
-                                            selectedVisionProjectorUri = null
-                                            selectedHuggingFaceProjector = null
-                                        }
-                                            showFormatMenu = false
-                                        }
-                                    )
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                // Only imports that run on their own; add-ons (LoRA, encoders, prompt
-                                // lists) are added in Image Generator, next to the checkpoint they modify.
-                                ImageExtrasStore.modelKinds.forEach { kind ->
-                                    DropdownMenuItem(
-                                        text = { Text(imageExtraLabel(kind)) },
-                                        onClick = {
-                                            imageKind = kind
-                                            huggingFaceResults = emptyList()
-                                            huggingFacePage = 0
-                                            selectedHuggingFaceModel = null
-                                            selectedFileUri = null
-                                            selectedFileName = ""
-                                            supportsVision = false
-                                            selectedVisionProjectorUri = null
-                                            selectedHuggingFaceProjector = null
-                                            showFormatMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                        
-                        // GGUF context length comes from its file header after import/download.
-                        if (imageKind == null && (modelFormat == ModelFormat.TASK || modelFormat == ModelFormat.LITERTLM)) {
-                            val contextWindowError = contextWindowSize.toIntOrNull() == null || contextWindowSize.toIntOrNull()!! <= 0
-                            val contextWindowErrorText = stringResource(R.string.context_window_size_invalid)
-                            
-                            OutlinedTextField(
-                                value = contextWindowSize,
-                                onValueChange = { contextWindowSize = it },
-                                label = { Text(stringResource(R.string.context_window_size)) },
-                                isError = contextWindowError,
-                                supportingText = if (contextWindowError) {
-                                    { Text(contextWindowErrorText) }
-                                } else null,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
                 
             }
         },
         confirmButton = {
             Button(
                 onClick = {
-                    imageKind?.let { kind ->
-                        val uri = selectedFileUri ?: return@Button
-                        importingImageFile = true
-                        coroutineScope.launch {
-                            try {
-                                val store = ImageExtrasStore(context)
-                                store.add(withContext(Dispatchers.IO) { store.importFile(uri, kind, modelName) })
-                                onDismiss()
-                            } catch (e: Exception) {
-                                Log.w("ModelImport", "Image file import failed: ${e.message}")
-                                showError = true
-                                errorMessage = context.getString(R.string.image_extras_invalid)
-                            } finally {
-                                importingImageFile = false
-                            }
-                        }
-                        return@Button
-                    }
                     selectedHuggingFaceModel?.let { remote ->
                         if (modelName.isNotBlank()) {
-                            val contextSize = if (modelFormat == ModelFormat.GGUF) 4096 else contextWindowSize.toIntOrNull() ?: 4096
+                            // Both formats give their real size once the file is in the app; 4096 stands in until then.
+                            val contextSize = 4096
                             onDownloadHuggingFace(modelName, modelFormat.name.lowercase(), remote, selectedHuggingFaceProjector, supportsVision, contextSize, supportsMtp)
                         }
                         return@Button
@@ -1915,14 +1766,7 @@ internal fun ImportExternalModelDialog(
                     // Validate inputs
                     val nameValid = modelName.isNotBlank()
                     val fileValid = selectedFileUri != null
-                    // Only formats without GGUF header metadata need a manual context value.
-                    val contextValid = if (modelFormat == ModelFormat.TASK || modelFormat == ModelFormat.LITERTLM) {
-                        contextWindowSize.toIntOrNull() != null && contextWindowSize.toIntOrNull()!! > 0
-                    } else {
-                        true // Image models don't need context window
-                    }
-                    
-                    if (!nameValid || !fileValid || !contextValid) {
+                    if (!nameValid || !fileValid) {
                         showError = true
                         errorMessage = "Please fix the errors above"
                         return@Button
@@ -1943,75 +1787,79 @@ internal fun ImportExternalModelDialog(
                         }
                     } ?: 0L
                     
-                    // For image models (QNN_NPU or MNN_CPU), we need to extract the ZIP first
-                    if (modelFormat == ModelFormat.QNN_NPU || modelFormat == ModelFormat.MNN_CPU) {
-                        // Mark as extracting
-                        val externalModel = LLMModel(
-                            name = modelName,
-                            description = "Custom image generation model: $modelName",
-                            url = selectedFileUri.toString(),
-                            category = modelFormat.name.lowercase(),
-                            sizeBytes = fileSize,
-                            source = "Custom",
-                            supportsVision = false,
-                            supportsAudio = false,
-                            supportsGpu = false,
-                            requirements = ModelRequirements(
-                                minRamGB = 2,
-                                recommendedRamGB = 4
-                            ),
-                            contextWindowSize = 0,
-                            modelFormat = modelFormat.name.lowercase(),
-                            isDownloaded = false,
-                            isDownloading = false,
-                            isExtracting = true,
-                            downloadProgress = 0.0f
-                        )
-                        val success = onImport(externalModel, null)
-                        if (!success) {
-                            showError = true
-                            errorMessage = context.getString(R.string.model_name_already_exists, modelName)
-                            return@Button
+                    // For text models (LITERTLM, GGUF)
+                    // For GGUF: always GPU=true, Vision=false, Audio=false
+                    // GGUF can be vision-capable now — allow user to toggle 'Supports Vision' for GGUF as well
+                    val actualSupportsVision = supportsVision
+                    val actualSupportsAudio = if (modelFormat == ModelFormat.GGUF) false else supportsAudio
+                    val actualSupportsGpu = if (modelFormat == ModelFormat.GGUF) true else supportsGpu
+                    
+                    // Determine category based on capabilities - use "multimodal" if vision/audio, else "text"
+                    val modelCategory = if (actualSupportsVision || actualSupportsAudio) "multimodal" else "text"
+                    val externalModel = LLMModel(
+                        name = modelName,
+                        description = "Custom LLM model: $modelName",
+                        url = selectedFileUri.toString(),
+                        category = modelCategory,
+                        sizeBytes = fileSize,
+                        source = "Custom",
+                        supportsVision = actualSupportsVision,
+                        supportsAudio = actualSupportsAudio,
+                        supportsGpu = actualSupportsGpu,
+                        supportsMtp = if (modelFormat == ModelFormat.LITERTLM) supportsMtp else true,
+                        requirements = ModelRequirements(
+                            minRamGB = 4,
+                            recommendedRamGB = 8
+                        ),
+                        contextWindowSize = 4096,
+                        modelFormat = modelFormat.name.lowercase(),
+                        // projector file will be copied asynchronously by ViewModel after import
+                        additionalFiles = emptyList(),
+                        isDownloaded = true,
+                        isDownloading = false,
+                        downloadProgress = 1.0f
+                    )
+                    if (modelFormat == ModelFormat.LITERTLM) {
+                        // LiteRT-LM cannot open the picked document in place: copy the file into the app now (the
+                        // engine would on first load anyway), then let the file say whether it takes images and
+                        // audio, has an MTP drafter, and how much context it holds.
+                        val uri = selectedFileUri ?: return@Button
+                        importingImageFile = true
+                        coroutineScope.launch {
+                            val target = File(File(context.filesDir, "models"), externalModel.localFileName())
+                            val info = try {
+                                withContext(Dispatchers.IO) {
+                                    target.parentFile?.mkdirs()
+                                    val partial = File(target.path + ".part")
+                                    context.contentResolver.openInputStream(uri)?.use { input ->
+                                        partial.outputStream().use { input.copyTo(it) }
+                                    } ?: error("File cannot be read")
+                                    require(partial.renameTo(target))
+                                    com.llmhub.llmhub.inference.LiteRtLmInferenceService.readFileInfo(target.absolutePath)
+                                }
+                            } catch (e: Exception) {
+                                Log.w("ModelImport", "LiteRT-LM import copy failed: ${e.message}")
+                                target.delete()
+                                importingImageFile = false
+                                showError = true
+                                errorMessage = context.getString(R.string.unsupported_file_format)
+                                return@launch
+                            }
+                            importingImageFile = false
+                            val model = com.llmhub.llmhub.inference.LiteRtLmInferenceService.withFileInfo(externalModel, info)
+                            if (!onImport(model, null)) {
+                                withContext(Dispatchers.IO) { target.delete() }
+                                showError = true
+                                errorMessage = context.getString(R.string.model_name_already_exists, modelName)
+                            }
                         }
-                    } else {
-                        // For text models (TASK, LITERTLM, GGUF)
-                        // For GGUF: always GPU=true, Vision=false, Audio=false
-                        // GGUF can be vision-capable now — allow user to toggle 'Supports Vision' for GGUF as well
-                        val actualSupportsVision = supportsVision
-                        val actualSupportsAudio = if (modelFormat == ModelFormat.GGUF) false else supportsAudio
-                        val actualSupportsGpu = if (modelFormat == ModelFormat.GGUF) true else supportsGpu
-                        
-                        // Determine category based on capabilities - use "multimodal" if vision/audio, else "text"
-                        val modelCategory = if (actualSupportsVision || actualSupportsAudio) "multimodal" else "text"
-                        val externalModel = LLMModel(
-                            name = modelName,
-                            description = "Custom LLM model: $modelName",
-                            url = selectedFileUri.toString(),
-                            category = modelCategory,
-                            sizeBytes = fileSize,
-                            source = "Custom",
-                            supportsVision = actualSupportsVision,
-                            supportsAudio = actualSupportsAudio,
-                            supportsGpu = actualSupportsGpu,
-                            supportsMtp = if (modelFormat == ModelFormat.LITERTLM) supportsMtp else true,
-                            requirements = ModelRequirements(
-                                minRamGB = 4,
-                                recommendedRamGB = 8
-                            ),
-                            contextWindowSize = if (modelFormat == ModelFormat.GGUF) 4096 else contextWindowSize.toInt(),
-                            modelFormat = modelFormat.name.lowercase(),
-                            // projector file will be copied asynchronously by ViewModel after import
-                            additionalFiles = emptyList(),
-                            isDownloaded = true,
-                            isDownloading = false,
-                            downloadProgress = 1.0f
-                        )
-                        val success = onImport(externalModel, selectedVisionProjectorUri)
-                        if (!success) {
-                            showError = true
-                            errorMessage = context.getString(R.string.model_name_already_exists, modelName)
-                            return@Button
-                        }
+                        return@Button
+                    }
+                    val success = onImport(externalModel, selectedVisionProjectorUri)
+                    if (!success) {
+                        showError = true
+                        errorMessage = context.getString(R.string.model_name_already_exists, modelName)
+                        return@Button
                     }
                 },
                 enabled = !importingImageFile && modelName.isNotBlank() && (selectedFileUri != null || selectedHuggingFaceModel != null)

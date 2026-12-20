@@ -1,10 +1,6 @@
 package com.llmhub.llmhub.screens
 
 import android.content.Context
-import android.content.ContentValues
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -37,6 +33,8 @@ import com.llmhub.llmhub.components.ModelSelectorCard
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.MagentaRealtime
 import com.llmhub.llmhub.service.MagentaLiveService
+import com.llmhub.llmhub.data.DownloadedModelsRecord
+import com.llmhub.llmhub.data.ModelAvailabilityProvider
 import com.llmhub.llmhub.data.ModelData
 import com.llmhub.llmhub.data.MusicGeneratorBackend
 import com.llmhub.llmhub.data.hasCompleteDownloadedBundle
@@ -67,7 +65,10 @@ fun MusicGeneratorScreen(
     }
 
     var promptText by remember { mutableStateOf("") }
-    var durationSeconds by remember { mutableFloatStateOf(10f) }
+    // Debug screenshot mock mode: the length of the mock track (it is the result whatever the slider says).
+    var durationSeconds by remember {
+        mutableFloatStateOf(com.llmhub.llmhub.debug.ScreenshotHooks.mockMediaDurationMs("music.wav")?.let { Math.round(it / 1000f).toFloat() } ?: 10f)
+    }
     var isGenerating by remember { mutableStateOf(false) }
     // 0..1 for the progress bar above the button, as on iOS (musicFooter).
     var generationProgress by remember { mutableFloatStateOf(0f) }
@@ -103,11 +104,15 @@ fun MusicGeneratorScreen(
         }
     }
 
-    // A SoundGen install is usable only when its inference, conditioner, decoder,
-    // and tokenizer files are all present. Older builds downloaded only the primary
-    // file, so deliberately do not treat that stale install as complete.
-    val downloadedModels = ModelData.musicGenerationModels.filter {
-        it.hasCompleteDownloadedBundle(context)
+    // Downloaded models come from the saved download record, not from file checks on every recomposition (the
+    // check that built the record needs every file of a bundle, so a stale primary-file-only SoundGen install is
+    // not listed). The record is built once if this screen is opened before any other model screen.
+    val recordedNames by produceState(initialValue = remember { DownloadedModelsRecord.names(context) }) {
+        if (value == null) value = ModelAvailabilityProvider.downloadedNames(context)
+    }
+    val downloadedModels = remember(recordedNames) {
+        val names = recordedNames.orEmpty()
+        ModelData.musicGenerationModels.filter { it.name in names }
     }
     val downloadedModelNames = downloadedModels.map { it.name }
 
@@ -355,7 +360,7 @@ fun MusicGeneratorScreen(
                 ModelSelectorCard(
                     models = downloadedModels,
                     selectedModel = selectedModel,
-                    selectedBackend = com.google.mediapipe.tasks.genai.llminference.LlmInference.Backend.CPU,
+                    selectedBackend = com.llmhub.llmhub.inference.LlmBackend.CPU,
                     selectedNpuDeviceId = null,
                     isLoading = isLoadingModel,
                     isModelLoaded = isModelLoaded,
@@ -692,7 +697,12 @@ fun MusicGeneratorScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = track.prompt,
+                                        // Debug screenshot mock mode: the track's title follows the screen's language.
+                                        text = if (com.llmhub.llmhub.debug.ScreenshotHooks.mockActive()) {
+                                            com.llmhub.llmhub.debug.ScreenshotHooks
+                                                .mockEntry("prompts.json", com.llmhub.llmhub.debug.ScreenshotHooks.screenLanguage())
+                                                ?.optString("music")?.takeIf { it.isNotBlank() } ?: track.prompt
+                                        } else track.prompt,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -916,39 +926,9 @@ fun MusicGeneratorScreen(
     }
 }
 
+/** Music/LLMHub, through the save Settings > Storage also uses. */
 private suspend fun saveAudioToMusicLibrary(context: Context, source: java.io.File): Boolean =
-    withContext(Dispatchers.IO) {
-        if (!source.isFile) return@withContext false
-        val values = ContentValues().apply {
-            put(MediaStore.Audio.Media.DISPLAY_NAME, "LLMHub_Music_${System.currentTimeMillis()}.wav")
-            put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Audio.Media.RELATIVE_PATH, Environment.DIRECTORY_MUSIC + "/LLMHub")
-                put(MediaStore.Audio.Media.IS_PENDING, 1)
-            }
-        }
-        val resolver = context.contentResolver
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        }
-        val uri = resolver.insert(collection, values) ?: return@withContext false
-        try {
-            resolver.openOutputStream(uri)?.use { output -> source.inputStream().use { it.copyTo(output) } }
-                ?: error("Could not open MediaStore output")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Audio.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            }
-            true
-        } catch (error: Throwable) {
-            resolver.delete(uri, null, null)
-            android.util.Log.e("MusicGeneratorScreen", "Failed to save audio", error)
-            false
-        }
-    }
+    withContext(Dispatchers.IO) { com.llmhub.llmhub.data.GeneratedMedia.saveAudio(context, source) }
 
 private fun formatAudioTime(ms: Int): String {
     val totalSeconds = (ms / 1000).coerceAtLeast(0)

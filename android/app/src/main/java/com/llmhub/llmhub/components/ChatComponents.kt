@@ -1,5 +1,7 @@
 package com.llmhub.llmhub.components
 
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -15,6 +17,8 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -36,6 +40,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalFocusManager
@@ -74,7 +79,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.llmhub.llmhub.data.MessageEntity
-import dev.jeziellago.compose.markdowntext.MarkdownText
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.window.DialogWindowProvider
 import com.llmhub.llmhub.utils.FileUtils
@@ -718,7 +722,7 @@ private fun InlineLatexView(
         )
 }
 
-// LFM Thinking stream sentinels (must match OnnxInferenceService)
+// Thinking stream sentinels (must match LiteRtLmInferenceService)
 private const val SENTINEL_THINK = "\u200B\u200BTHINK\u200B\u200B"
 private const val SENTINEL_ENDTHINK = "\u200B\u200BENDTHINK\u200B\u200B"
 
@@ -727,7 +731,7 @@ private const val RAW_OPEN_THINK = "<think>"
 private const val RAW_CLOSE_THINK = "</think>"
 
 fun parseThinkingAndAnswer(content: String): Pair<String, String> {
-    // 1) Sentinels from OnnxInferenceService / GeniexInferenceService
+    // 1) Sentinels from the inference services
     if (content.contains(SENTINEL_THINK)) {
         val afterThink = content.substringAfter(SENTINEL_THINK)
         if (afterThink.contains(SENTINEL_ENDTHINK)) {
@@ -936,6 +940,9 @@ fun MessageBubble(
                                     }
                                 )
                             }
+                            "video" -> {
+                                VideoAttachmentCard(attachmentPath = message.attachmentPath)
+                            }
                             "audio" -> {
                                 // Display audio playback controls
                                 AudioMessageCard(
@@ -1043,6 +1050,9 @@ fun MessageBubble(
                                     android.util.Log.w("MessageBubble", "Failed to load image: ${message.attachmentPath}")
                                 }
                             )
+                        }
+                        "video" -> {
+                            VideoAttachmentCard(attachmentPath = message.attachmentPath)
                         }
                         "audio" -> {
                             // Display audio playback controls
@@ -1312,6 +1322,67 @@ fun MessageBubble(
             imageUri = Uri.parse(message.attachmentPath),
             onDismiss = { showFullScreenImage = false }
         )
+    }
+}
+
+/** A video attached to a message: its first frame with a play button; tapping plays it full screen. */
+@Composable
+fun VideoAttachmentCard(attachmentPath: String) {
+    val file = remember(attachmentPath) { Uri.parse(attachmentPath).path?.let { java.io.File(it) } }
+    var still by remember(attachmentPath) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var playing by remember { mutableStateOf(false) }
+    LaunchedEffect(attachmentPath) {
+        still = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file?.path)
+                retriever.getFrameAtTime(0)
+            } catch (_: Exception) {
+                null
+            } finally {
+                retriever.release()
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 120.dp, max = 200.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black)
+            .clickable(enabled = file?.isFile == true) { playing = true }
+            .testTag("chat_video_attachment"),
+        contentAlignment = Alignment.Center
+    ) {
+        still?.let {
+            Image(
+                bitmap = it.asImageBitmap(),
+                contentDescription = stringResource(R.string.attach_video),
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+        Icon(
+            Icons.Filled.PlayCircle,
+            contentDescription = stringResource(R.string.attach_video),
+            tint = Color.White,
+            modifier = Modifier.size(56.dp)
+        )
+    }
+    if (playing && file != null) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { playing = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(modifier = Modifier.fillMaxSize().background(Color.Black).systemBarsPadding()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    com.llmhub.llmhub.screens.VideoPlayer(file)
+                }
+                IconButton(onClick = { playing = false }, modifier = Modifier.align(Alignment.TopStart).padding(4.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close), tint = Color.White)
+                }
+            }
+        }
     }
 }
 
@@ -1778,7 +1849,18 @@ fun MessageInput(
     enabled: Boolean,
     supportsAttachments: Boolean,
     supportsVision: Boolean = false,
+    /** The model takes a video (attach menu's Video): GGUF vision models, Gemma 4 and Gemma 3n. */
+    supportsVideo: Boolean = false,
     supportsAudio: Boolean = false, // New parameter for audio support
+    /** Longest recording for the model (attach menu's Audio recording): Gemma about 30 s, LFM3 from its context. */
+    modelAudioMaxMs: Long = 29_500L,
+    /** ML Kit speech recognition is ready on this device: the input bar's mic dictates with it, for every model. */
+    dictationAvailable: Boolean = false,
+    /**
+     * Starts live dictation (ML Kit): returns the stream the microphone feeds, or null when it cannot start. The
+     * callback receives the transcript so far, which goes straight into the message box.
+     */
+    startDictation: (suspend ((String) -> Unit) -> com.llmhub.llmhub.inference.LiveTranscription?)? = null,
     isLoading: Boolean = false,
     onCancelGeneration: (() -> Unit)? = null,
     // Edit mode support
@@ -1805,15 +1887,70 @@ fun MessageInput(
     var audioLevel by remember { mutableStateOf(0f) }
     var recordedAudioData by remember { mutableStateOf<ByteArray?>(null) }
     var hasAudioPermission by remember { mutableStateOf(false) }
+    // The input bar's mic always dictates (ML Kit), for every model; without ML Kit it is not shown. Audio for a model
+    // that hears (Gemma, LFM3 Audio / Omni) is recorded from the attach menu's Audio recording.
+    val dictates = dictationAvailable && startDictation != null
+    var isDictating by remember { mutableStateOf(false) }
+    var liveDictation by remember { mutableStateOf<com.llmhub.llmhub.inference.LiveTranscription?>(null) }
+    var dictationBase by remember { mutableStateOf("") }
     
     // Audio service. AI Chat records until the user stops (or the time limit): no auto-stop on silence, which is for
     // the voice features that end a turn when the speaker pauses.
     val audioService = remember { AudioInputService(context).apply { silenceAutoStopEnabled = false } }
     val coroutineScope = rememberCoroutineScope()
+
+    // Live dictation (ML Kit) writes into the box as the user speaks, after whatever was already typed.
+    fun showDictated(text: String) {
+        val spoken = text.trim()
+        val joined = if (dictationBase.isBlank()) spoken else if (spoken.isEmpty()) dictationBase else "$dictationBase $spoken"
+        textState = TextFieldValue(joined, TextRange(joined.length))
+    }
+    fun startMic() {
+        val start = startDictation
+        if (!dictates || start == null) return
+        coroutineScope.launch {
+            isDictating = true
+            dictationBase = textState.text.trimEnd()
+            val live = try {
+                start { partial -> coroutineScope.launch { if (liveDictation != null) showDictated(partial) } }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("MessageInput", "Dictation did not start", e)
+                null
+            }
+            isDictating = false
+            if (live != null) {
+                liveDictation = live
+                audioService.onPcmChunk = live::feed
+                // Dictation streams to ML Kit as it goes: no recording limit (that is Gemma's audio input).
+                audioService.maxDurationMs = Long.MAX_VALUE
+                isRecording = true
+            }
+        }
+    }
+    fun finishDictation() {
+        val live = liveDictation ?: return
+        liveDictation = null
+        audioService.onPcmChunk = null
+        isDictating = true
+        coroutineScope.launch {
+            val text = try {
+                live.finish()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("MessageInput", "Dictation failed", e)
+                ""
+            }
+            if (text.isNotBlank()) showDictated(text)
+            isDictating = false
+        }
+    }
     
     // Observe elapsed time from audio service
     val elapsedTimeMs by audioService.elapsedTimeMs.collectAsState()
-    val remainingSeconds = ((29500L - elapsedTimeMs) / 1000).coerceAtLeast(0)
+    val remainingSeconds = ((modelAudioMaxMs - elapsedTimeMs) / 1000).coerceAtLeast(0)
     // Sync internal text with external edit text when provided
     LaunchedEffect(isEditing, editText) {
         if (isEditing && editText != null) {
@@ -1837,13 +1974,19 @@ fun MessageInput(
 
     
     // Audio permission launcher
+    // Which microphone use asked for the permission: the attach menu's recording for the model, or dictation.
+    var permissionForModelRecording by remember { mutableStateOf(false) }
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasAudioPermission = isGranted
-        if (isGranted) {
+        if (isGranted && permissionForModelRecording) {
+            audioService.maxDurationMs = modelAudioMaxMs
             isRecording = true
+        } else if (isGranted) {
+            startMic()
         }
+        permissionForModelRecording = false
     }
     
     // Check audio permission on first composition
@@ -1863,6 +2006,10 @@ fun MessageInput(
             if (!success) {
                 isRecording = false
             }
+        } else if (!isRecording && liveDictation != null) {
+            // Dictation: the transcript is already in the box; no audio attachment.
+            audioService.stopRecording()
+            finishDictation()
         } else if (!isRecording) {
             // Stop recording when isRecording becomes false (either manual or auto-stop)
             if (audioService.isRecording() || recordedAudioData == null) {
@@ -1888,6 +2035,63 @@ fun MessageInput(
         }
     }
     
+    // Camera for vision models: the photo is attached like a picked image. The app declares the camera permission (Live
+    // Camera), so the system camera only opens once it is granted.
+    var cameraPhotoUri by remember { mutableStateOf<Uri?>(null) }
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { saved: Boolean ->
+        val uri = cameraPhotoUri
+        if (saved && uri != null) {
+            attachmentUri = uri
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                attachmentInfo = FileUtils.getFileInfo(context, uri)
+                showFilePreview = true
+            }
+        }
+    }
+    val launchCamera = {
+        val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = java.io.File(dir, "photo_${System.currentTimeMillis()}.jpg")
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        cameraPhotoUri = uri
+        takePictureLauncher.launch(uri)
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean -> if (granted) launchCamera() }
+
+    // Recording for video models: the system camera stops at the 20 seconds a model sees (VideoSampler.MAX_SECONDS),
+    // and the clip is attached like a picked video.
+    var cameraVideoUri by remember { mutableStateOf<Uri?>(null) }
+    val recordVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = cameraVideoUri
+        if (result.resultCode == android.app.Activity.RESULT_OK && uri != null) {
+            attachmentUri = uri
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+                attachmentInfo = FileUtils.getFileInfo(context, uri)
+                showFilePreview = true
+            }
+        }
+    }
+    val launchVideoRecorder = {
+        val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+        val file = java.io.File(dir, "video_${System.currentTimeMillis()}.mp4")
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        cameraVideoUri = uri
+        val intent = android.content.Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE).apply {
+            putExtra(android.provider.MediaStore.EXTRA_OUTPUT, uri)
+            putExtra(android.provider.MediaStore.EXTRA_DURATION_LIMIT, com.llmhub.llmhub.utils.VideoSampler.MAX_SECONDS)
+            addFlags(android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        recordVideoLauncher.launch(intent)
+    }
+    val videoCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted: Boolean -> if (granted) launchVideoRecorder() }
+
     // General file picker for documents
     val documentPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -1951,9 +2155,11 @@ fun MessageInput(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
                                 ) {
-                                    Text(
-                                        text = attachmentInfo!!.type.icon,
-                                        style = MaterialTheme.typography.headlineSmall
+                                    Icon(
+                                        imageVector = attachmentInfo!!.type.icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -1992,7 +2198,8 @@ fun MessageInput(
             }
             
             // Audio recording indicator
-            if (isRecording || recordedAudioData != null) {
+            // Gemma's recording card; dictation shows nothing here, its mic turns into a stop button instead.
+            if ((isRecording || recordedAudioData != null) && liveDictation == null) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2060,7 +2267,8 @@ fun MessageInput(
                             // Stop recording button
                             IconButton(onClick = {
                                 coroutineScope.launch {
-                                    recordedAudioData = audioService.stopRecording()
+                                    // Dictation keeps no recording: stopping ends the live transcript instead.
+                                    if (liveDictation == null) recordedAudioData = audioService.stopRecording()
                                     isRecording = false
                                 }
                             }) {
@@ -2232,6 +2440,75 @@ fun MessageInput(
                                             imagePickerLauncher.launch("image/*")
                                         }
                                     )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Outlined.PhotoCamera, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column {
+                                                    Text(stringResource(R.string.attach_camera))
+                                                    Text(
+                                                        stringResource(R.string.attach_camera_description),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            showAttachmentOptions = false
+                                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                                android.content.pm.PackageManager.PERMISSION_GRANTED
+                                            ) launchCamera() else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        },
+                                        modifier = Modifier.testTag("chat_attach_camera")
+                                    )
+                                }
+                                if (supportsVideo) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Outlined.Videocam, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column {
+                                                    Text(stringResource(R.string.attach_record_video))
+                                                    Text(
+                                                        stringResource(R.string.attach_record_video_description),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            showAttachmentOptions = false
+                                            if (androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                                android.content.pm.PackageManager.PERMISSION_GRANTED
+                                            ) launchVideoRecorder() else videoCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                        },
+                                        modifier = Modifier.testTag("chat_attach_record_video")
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(Icons.Outlined.Movie, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                                                Spacer(modifier = Modifier.width(12.dp))
+                                                Column {
+                                                    Text(stringResource(R.string.attach_video))
+                                                    Text(
+                                                        stringResource(R.string.attach_video_description),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            showAttachmentOptions = false
+                                            imagePickerLauncher.launch("video/*")
+                                        },
+                                        modifier = Modifier.testTag("chat_attach_video")
+                                    )
                                 }
                                 
                                 DropdownMenuItem(
@@ -2316,8 +2593,10 @@ fun MessageInput(
                                         onClick = {
                                             showAttachmentOptions = false
                                             if (hasAudioPermission) {
+                                                audioService.maxDurationMs = modelAudioMaxMs
                                                 isRecording = true
                                             } else {
+                                                permissionForModelRecording = true
                                                 audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                             }
                                         }
@@ -2410,13 +2689,38 @@ fun MessageInput(
                             }
                         }
                     } else {
-                        // Show send button and dedicated mic button when supportsAudio is enabled
+                        // Send button, and the dictation mic when ML Kit is available
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (supportsAudio && textState.text.isEmpty() && attachmentUri == null && recordedAudioData == null) {
+                            if (liveDictation != null) {
+                                // Dictating: the mic is a stop button until the user stops (no time limit).
+                                IconButton(onClick = { isRecording = false }) {
+                                    Surface(
+                                        modifier = Modifier.size(32.dp),
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.errorContainer
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Stop,
+                                            contentDescription = stringResource(R.string.stop_recording),
+                                            modifier = Modifier.padding(6.dp),
+                                            tint = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(4.dp))
+                            } else if (isDictating) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp).semantics {
+                                        contentDescription = context.getString(R.string.transcribing)
+                                    },
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            } else if (dictates && attachmentUri == null && recordedAudioData == null && !isRecording) {
                                 IconButton(
                                     onClick = {
                                         if (hasAudioPermission) {
-                                            isRecording = true
+                                            startMic()
                                         } else {
                                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                         }
@@ -2440,7 +2744,20 @@ fun MessageInput(
                             }
 
                             IconButton(
-                                onClick = {
+                                onClick = { coroutineScope.launch {
+                                    // Send also ends a recording in progress, so the microphone never stays on: the
+                                    // attach menu's recording goes with the message, dictation keeps what it wrote.
+                                    val recordingForModel = isRecording && liveDictation == null
+                                    if (liveDictation != null) {
+                                        liveDictation?.cancel()
+                                        liveDictation = null
+                                        audioService.onPcmChunk = null
+                                        audioService.stopRecording()
+                                        isRecording = false
+                                    } else if (recordingForModel) {
+                                        audioService.stopRecording()?.let { recordedAudioData = it }
+                                        isRecording = false
+                                    }
                                     if (textState.text.isNotBlank() || attachmentUri != null || recordedAudioData != null) {
                                         // Aggressively hide keyboard using multiple methods
                                         keyboardController?.hide()
@@ -2451,13 +2768,13 @@ fun MessageInput(
                                         attachmentInfo = null
                                         recordedAudioData = null
                                     }
-                                },
-                                enabled = enabled && (textState.text.isNotBlank() || attachmentUri != null || recordedAudioData != null)
+                                } },
+                                enabled = enabled && (textState.text.isNotBlank() || attachmentUri != null || recordedAudioData != null || (isRecording && liveDictation == null))
                             ) {
                                 Surface(
                                     modifier = Modifier.size(32.dp),
                                     shape = RoundedCornerShape(16.dp),
-                                    color = if (enabled && (textState.text.isNotBlank() || attachmentUri != null || recordedAudioData != null)) 
+                                    color = if (enabled && (textState.text.isNotBlank() || attachmentUri != null || recordedAudioData != null || (isRecording && liveDictation == null))) 
                                         MaterialTheme.colorScheme.primary 
                                     else MaterialTheme.colorScheme.surfaceVariant
                                 ) {
@@ -2465,7 +2782,7 @@ fun MessageInput(
                                         Icons.Default.Send,
                                         contentDescription = stringResource(R.string.send),
                                         modifier = Modifier.padding(6.dp),
-                                        tint = if (enabled && (textState.text.isNotBlank() || attachmentUri != null || recordedAudioData != null)) 
+                                        tint = if (enabled && (textState.text.isNotBlank() || attachmentUri != null || recordedAudioData != null || (isRecording && liveDictation == null))) 
                                             MaterialTheme.colorScheme.onPrimary 
                                         else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -2681,9 +2998,11 @@ fun FilePreviewDialog(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.Center
                                 ) {
-                                    Text(
-                                        text = fileType.icon,
-                                        style = MaterialTheme.typography.displayMedium
+                                    Icon(
+                                        imageVector = fileType.icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(48.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Text(
@@ -2841,9 +3160,11 @@ fun FileAttachmentCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Text(
-                        text = fileTypeInfo.icon,
-                        style = MaterialTheme.typography.titleMedium
+                    Icon(
+                        imageVector = fileTypeInfo.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(22.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

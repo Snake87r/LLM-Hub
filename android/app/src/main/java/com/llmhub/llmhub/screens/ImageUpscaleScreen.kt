@@ -1,5 +1,9 @@
 package com.llmhub.llmhub.screens
 
+import androidx.compose.runtime.produceState
+import com.llmhub.llmhub.data.localFileName
+import com.llmhub.llmhub.data.ModelAvailabilityProvider
+import com.llmhub.llmhub.data.DownloadedModelsRecord
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.provider.MediaStore
@@ -34,8 +38,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.llmhub.llmhub.imagegen.BoundedBitmapDecoder
 import com.llmhub.llmhub.R
+import com.llmhub.llmhub.data.GeneratedMedia
 import com.llmhub.llmhub.data.ModelData
 import com.llmhub.llmhub.data.LiteRtUpscaler
+import com.llmhub.llmhub.debug.ScreenshotHooks
 import com.llmhub.llmhub.service.SDBackendService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -68,33 +74,34 @@ fun ImageUpscaleScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showModelSheet by remember { mutableStateOf(false) }
 
-    // Scan for downloaded upscaler models
+    // Downloaded upscalers come from the saved download record (no folder scan on the main thread), like Music and
+    // Video Generator; the record is built once if this screen is opened before any other model screen.
     val upscalerModelsDir = remember { File(context.filesDir, "upscaler_models") }
-    val availableModels = remember(upscalerModelsDir) {
-        if (!upscalerModelsDir.exists()) return@remember emptyList<Pair<String, File>>()
-        upscalerModelsDir.listFiles()
-            ?.filter { it.isDirectory }
-            ?.mapNotNull { dir ->
-                val modelFile = File(dir, "upscaler.tflite").takeIf { it.exists() }
-                    ?: File(dir, "upscaler.bin").takeIf { it.exists() }
-                    ?: dir.listFiles()?.firstOrNull { it.isFile && (it.name.endsWith(".tflite") || it.name.endsWith(".bin")) }
-                if (modelFile != null) {
-                    val matched = ModelData.upscalerModels.firstOrNull {
-                        it.name.replace(Regex("[^a-zA-Z0-9_\\-]"), "_") == dir.name
-                    }
-                    val displayName = matched?.name ?: dir.name.replace("_", " ").trim()
-                    Pair(displayName, modelFile)
-                } else null
-            }
-            ?: emptyList()
+    val recordedNames by produceState(initialValue = remember { DownloadedModelsRecord.names(context) }) {
+        if (value == null) value = ModelAvailabilityProvider.downloadedNames(context)
+    }
+    val availableModels = remember(recordedNames) {
+        val names = recordedNames.orEmpty()
+        ModelData.upscalerModels.filter { it.name in names }.map { model ->
+            // The file the download saved: upscaler_models/<safe name>/upscaler.tflite or upscaler.bin.
+            val safeName = model.name.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            val fileName = if (model.modelFormat == "tflite" || model.localFileName().endsWith(".tflite")) "upscaler.tflite" else "upscaler.bin"
+            Pair(model.name, File(upscalerModelsDir, "$safeName/$fileName"))
+        }
     }
 
-    // Restore last selected model from prefs
+    // Restore last selected model from prefs; a model that is no longer downloaded is dropped.
     val lastModelPath = remember { prefs.getString("last_model_path", null) }
     var selectedModel by remember {
         mutableStateOf<Pair<String, File>?>(
             availableModels.find { it.second.absolutePath == lastModelPath }
         )
+    }
+    LaunchedEffect(availableModels) {
+        val current = selectedModel
+        if (current == null || availableModels.none { it.second.absolutePath == current.second.absolutePath }) {
+            selectedModel = availableModels.find { it.second.absolutePath == (current?.second?.absolutePath ?: lastModelPath) }
+        }
     }
 
     // Persist selection whenever it changes
@@ -401,6 +408,12 @@ fun ImageUpscaleScreen(
                                     isUpscaling = true
                                     outputBitmap = null
                                     try {
+                                        if (ScreenshotHooks.mockActive()) {
+                                            // Debug screenshot mock mode: the mock folder's upscale_output.png is the result.
+                                            outputBitmap = withContext(Dispatchers.IO) { ScreenshotHooks.mockBitmap("upscale_output.png") }
+                                            if (outputBitmap == null) errorMessage = "Upscaling failed"
+                                            return@launch
+                                        }
                                         if (model.second.name.endsWith(".bin")) {
                                             SDBackendService.startUpscaler(context)
 
@@ -470,6 +483,7 @@ fun ImageUpscaleScreen(
 
                                             if (result != null) {
                                                 outputBitmap = result
+                                                GeneratedMedia.keepImage(context, result, "upscaled", jpeg = true)
                                             } else {
                                                 errorMessage = "Upscaling failed"
                                             }
@@ -481,6 +495,7 @@ fun ImageUpscaleScreen(
                                                 }
                                             }
                                             outputBitmap = result
+                                            GeneratedMedia.keepImage(context, result, "upscaled", jpeg = true)
                                         }
                                     } catch (e: Exception) {
                                         errorMessage = "Error: ${e.message}"

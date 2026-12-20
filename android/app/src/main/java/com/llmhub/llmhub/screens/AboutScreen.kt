@@ -148,7 +148,6 @@ fun AboutScreen(
                         val technologies = listOf(
                             stringResource(R.string.tech_kotlin_compose),
                             stringResource(R.string.tech_mediapipe_litert),
-                            stringResource(R.string.tech_quantization),
                             stringResource(R.string.tech_gpu_acceleration),
                             stringResource(R.string.tech_models_source)
                         )
@@ -274,15 +273,6 @@ fun AboutScreen(
                         
                         Text(
                             text = stringResource(R.string.acknowledgments_text),
-                            style = MaterialTheme.typography.bodyMedium,
-                            textAlign = TextAlign.Justify,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        
-                        Spacer(modifier = Modifier.height(8.dp))
-                        
-                        Text(
-                            text = stringResource(R.string.sd_models_credit),
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Justify,
                             color = MaterialTheme.colorScheme.onSurface

@@ -106,17 +106,20 @@ struct HomeScreen: View {
             FeatureCard(titleKey: "feature_writing_aid", descriptionKey: "feature_writing_aid_desc", iconSystemName: "pencil.line", gradient: [Color(hex: "91d4ff"), Color(hex: "4e86d5")], route: "writing_aid"),
             FeatureCard(titleKey: "feature_translator", descriptionKey: "feature_translator_desc", iconSystemName: "network", gradient: [Color(hex: "84f1cf"), Color(hex: "4aa897")], route: "translator"),
             FeatureCard(titleKey: "feature_transcriber", descriptionKey: "feature_transcriber_desc", iconSystemName: "mic.fill", gradient: [Color(hex: "b4b2ff"), Color(hex: "6f77cf")], route: "transcriber"),
+            FeatureCard(titleKey: "feature_scam_detector", descriptionKey: "feature_scam_detector_desc", iconSystemName: "shield.fill", gradient: [Color(hex: "ffb08a"), Color(hex: "d77c59")], route: "scam_detector"),
             FeatureCard(titleKey: "feature_image_generator", descriptionKey: "feature_image_generator_desc", iconSystemName: "paintpalette.fill", gradient: [Color(hex: "9cc3ff"), Color(hex: "5b86d2")], route: "image_generator"),
-            FeatureCard(titleKey: "feature_image_upscaler", descriptionKey: "feature_image_upscaler_desc", iconSystemName: "wand.and.stars", gradient: [Color(hex: "8fd3ff"), Color(hex: "3f7dd8")], route: "image_upscaler"),
-            FeatureCard(titleKey: "feature_video_generator", descriptionKey: "feature_video_generator_desc", iconSystemName: "video.fill", gradient: [Color(hex: "ff99c8"), Color(hex: "fc4b93")], route: "video_generator")
+            FeatureCard(titleKey: "feature_video_generator", descriptionKey: "feature_video_generator_desc", iconSystemName: "video.fill", gradient: [Color(hex: "ff99c8"), Color(hex: "fc4b93")], route: "video_generator"),
+            FeatureCard(titleKey: "feature_vibe_coder", descriptionKey: "feature_vibe_coder_desc", iconSystemName: "chevron.left.slash.chevron.right", gradient: [Color(hex: "a8bcff"), Color(hex: "5f76be")], route: "vibe_coder"),
+            FeatureCard(titleKey: "feature_image_upscaler", descriptionKey: "feature_image_upscaler_desc", iconSystemName: "wand.and.stars", gradient: [Color(hex: "8fd3ff"), Color(hex: "3f7dd8")], route: "image_upscaler")
         ]
     }
 
     var utilityFeatures: [FeatureCard] {
         [
-            FeatureCard(titleKey: "feature_scam_detector", descriptionKey: "feature_scam_detector_desc", iconSystemName: "shield.fill", gradient: [Color(hex: "ffb08a"), Color(hex: "d77c59")], route: "scam_detector"),
-            FeatureCard(titleKey: "feature_vibe_coder", descriptionKey: "feature_vibe_coder_desc", iconSystemName: "chevron.left.slash.chevron.right", gradient: [Color(hex: "a8bcff"), Color(hex: "5f76be")], route: "vibe_coder"),
+            FeatureCard(titleKey: "feature_image_inpainting", descriptionKey: "feature_image_inpainting_desc", iconSystemName: "eraser.fill", gradient: [Color(hex: "ffc7a8"), Color(hex: "e0786a")], route: "image_inpainting"),
+            FeatureCard(titleKey: "feature_bg_removal", descriptionKey: "feature_bg_removal_desc", iconSystemName: "person.and.background.dotted", gradient: [Color(hex: "a8e6cf"), Color(hex: "3fa58a")], route: "bg_removal"),
             FeatureCard(titleKey: "feature_vibevoice", descriptionKey: "feature_vibevoice_desc", iconSystemName: "waveform.circle.fill", gradient: [Color(hex: "89d3f7"), Color(hex: "3a68cc")], route: "vibe_voice"),
+            FeatureCard(titleKey: "feature_live_camera", descriptionKey: "feature_live_camera_desc", iconSystemName: "camera.viewfinder", gradient: [Color(hex: "9be7c4"), Color(hex: "2f8f83")], route: "live_camera"),
             FeatureCard(titleKey: "feature_agent", descriptionKey: "feature_agent_desc", iconSystemName: "cpu.fill", gradient: [Color(hex: "a78bfa"), Color(hex: "ec4899")], route: "agent"),
             FeatureCard(titleKey: "feature_text_to_speech", descriptionKey: "feature_text_to_speech_desc", iconSystemName: "speaker.wave.2.fill", gradient: [Color(hex: "9ee6f0"), Color(hex: "4a96d4")], route: "text_to_speech"),
             FeatureCard(titleKey: "feature_music_generator", descriptionKey: "feature_music_generator_desc", iconSystemName: "music.note", gradient: [Color(hex: "ff9a9e"), Color(hex: "fecfef")], route: "music_generator"),
@@ -141,7 +144,6 @@ struct HomeScreen: View {
             let horizontalPadding: CGFloat = 16
             let rawUsableWidth = geo.size.width - (horizontalPadding * 2)
             let usableWidth = max(1, rawUsableWidth)
-            let topBarHeight: CGFloat = 48
             let topPadding: CGFloat = 10
             let isLandscape = geo.size.width > geo.size.height
             let spacing: CGFloat = {
@@ -153,7 +155,6 @@ struct HomeScreen: View {
 
             let toolsColumnsCount = isLandscape ? 4 : 2
             let cardHeight: CGFloat = isLandscape ? 85 : 100
-            let gridTopPadding: CGFloat = isLandscape ? 20 : 24
             let gridBottomPadding: CGFloat = 12
 
             ZStack(alignment: .top) {
@@ -265,6 +266,7 @@ struct HomeScreen: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(settings.localized(heroFeature.titleKey))
+                        .accessibilityIdentifier("home_feature_\(heroFeature.route)")
                         
                         // Tools section
                         VStack(alignment: .leading, spacing: 10) {
@@ -281,7 +283,7 @@ struct HomeScreen: View {
                                     GridRow {
                                         ForEach(rowStart..<min(rowStart + toolsColumnsCount, features.count), id: \.self) { index in
                                             let feature = features[index]
-                                            let lockedRoutes: Set<String> = ["agent", "vibe_voice", "vibe_coder", "image_generator", "video_generator", "music_generator"]
+                                            let lockedRoutes: Set<String> = ["agent", "vibe_voice", "live_camera", "vibe_coder", "image_generator", "video_generator", "music_generator", "image_inpainting", "bg_removal"]
                                             let isLocked = !purchases.isPremium && lockedRoutes.contains(feature.route)
                                             Button {
                                                 if isLocked {

@@ -10,7 +10,7 @@ using FlaUI.Core.WindowsAPI;
 using FlaUI.UIA3;
 
 // End-to-end UI tests for LLM Hub on Windows. Drives the real app through UI Automation.
-// Usage: LLMHub.UITests.exe <path to LLMHub.exe> <output folder> [test name filter]
+// Usage: LLMHub.UITests.exe <path to LLMHub.exe> <output folder> [test name filter, comma-separated for several]
 // Needs: Gemma 4 12B installed (the --selftest run does that) and an interactive desktop session.
 
 var exe = args[0];
@@ -47,7 +47,7 @@ void Shot(string name)
 
 void Test(string name, Action body)
 {
-    if (filter is not null && !name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+    if (filter is not null && !filter.Split(',').Any(f => name.Contains(f.Trim(), StringComparison.OrdinalIgnoreCase)))
         return;
     var clock = Stopwatch.StartNew();
     try
@@ -504,6 +504,45 @@ Test("Delete chat from the context menu", () =>
     Check(!FindAll("ChatTitle").Any(e => e.Name.StartsWith($"{run} count", StringComparison.OrdinalIgnoreCase)), "deleted chat came back after restart");
 });
 
+Test("Deleting the open chat, idle and while it replies", () =>
+{
+    bool Listed(string title) => FindAll("ChatTitle").Any(e => e.Name.StartsWith(title, StringComparison.OrdinalIgnoreCase));
+    void DeleteFromSidebar(string title)
+    {
+        var item = WaitFor(() => FindAll("ChatTitle").FirstOrDefault(e => e.Name.StartsWith(title, StringComparison.OrdinalIgnoreCase)),
+            TimeSpan.FromSeconds(10), $"'{title}' in the sidebar");
+        Front();
+        item.RightClick();
+        WaitFor(() => window!.FindFirstDescendant(cf => cf.ByAutomationId("DeleteChatMenuItem"))
+                      ?? automation.GetDesktop().FindFirstDescendant(cf => cf.ByAutomationId("DeleteChatMenuItem")), TimeSpan.FromSeconds(5), "delete menu")
+            .AsMenuItem().Invoke();
+    }
+
+    Invoke("NewChatButton");
+    Send($"{run} open idle: reply with exactly one word: ok");
+    DeleteFromSidebar($"{run} open idle");
+    Thread.Sleep(2000);
+    Check(!app!.HasExited, "the app closed after deleting the open chat");
+    WaitUntil(() => !Listed($"{run} open idle"), TimeSpan.FromSeconds(5), "chat removed");
+    WaitUntil(() => FindAll("UserMessage").Length == 0, TimeSpan.FromSeconds(5), "conversation cleared");
+
+    // A chat joins the sidebar when its first reply ends, so the busy case is a follow-up in a listed chat.
+    Invoke("NewChatButton");
+    Send($"{run} open busy: reply with exactly one word: ok");
+    SetText("Composer", "Count from 1 to 2000, one number per line, no other text.");
+    Invoke("SendButton");
+    WaitUntil(() => AssistantText().Length > 20, TimeSpan.FromSeconds(90), "some output");
+    Check(Visible("StopButton"), "still replying when the chat is deleted");
+    DeleteFromSidebar($"{run} open busy");
+    Thread.Sleep(3000);
+    Check(!app!.HasExited, "the app closed after deleting the open chat while it replied");
+    WaitIdle(30);
+    Thread.Sleep(2000); // the sidebar is rebuilt right after the reply ends
+    Check(!Listed($"{run} open busy"), "the deleted chat came back when its reply ended");
+    Launch();
+    Check(!Listed($"{run} open"), "a deleted chat came back after restart");
+});
+
 // ---------------------------------------------------------------- Models
 Test("Catalog loads quants from Hugging Face, only ones that fit", () =>
 {
@@ -887,7 +926,7 @@ Test("Engine falls back when a GPU backend fails", () =>
     var working = Path.Combine(dataDir, "engines", "llama.cpp", "working.txt");
     File.Delete(working);
     // The first GPU build in each list fails on purpose: CUDA then Vulkan on an NVIDIA PC, Adreno OpenCL then the CPU on Snapdragon.
-    var (failing, fallback) = x64 ? ("win-cuda-13.4-x64", "win-vulkan-x64") : ("win-opencl-adreno-arm64", "win-cpu-arm64");
+    var (failing, fallback) = x64 ? ("win-cuda-13.5-x64", "win-vulkan-x64") : ("win-opencl-adreno-arm64", "win-cpu-arm64");
     Launch("", new() { ["LLMHUB_FAIL_VARIANT"] = failing });
     Invoke("NewChatButton");
     PickModel("LFM2.5 1.2B Thinking");

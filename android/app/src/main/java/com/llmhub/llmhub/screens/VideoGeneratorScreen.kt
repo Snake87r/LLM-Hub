@@ -63,24 +63,30 @@ fun VideoGeneratorScreen(
     val loadedBackend by viewModel.loadedBackend.collectAsState()
     val progress by viewModel.progress.collectAsState()
     var showModelSheet by remember { mutableStateOf(false) }
-    var showInputImageFullscreen by remember { mutableStateOf(false) }
 
-    // Start image picker (image-to-video)
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        uri?.let {
-            try {
-                // Software ARGB bitmap so the native engine can read the pixels
-                viewModel.initImage = BoundedBitmapDecoder.decodeUri(context, it)
-            } catch (e: Exception) {
-                viewModel.initImage = null
-                coroutineScope.launch {
-                    snackbarHostState.showSnackbar(context.getString(R.string.video_generator_image_load_failed))
-                }
+    // Image pickers (image-to-video): the start image, the end image and new keyframes.
+    // Software ARGB bitmaps so the native engine can read the pixels.
+    fun pickedImage(uri: Uri?, use: (Bitmap) -> Unit) {
+        uri ?: return
+        val bitmap = runCatching { BoundedBitmapDecoder.decodeUri(context, uri) }.getOrNull()
+        if (bitmap != null) {
+            use(bitmap)
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar(context.getString(R.string.video_generator_image_load_failed))
             }
         }
     }
+    val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        pickedImage(uri) { viewModel.initImage = it }
+    }
+    val endImagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        pickedImage(uri) { viewModel.endImage = it }
+    }
+    val keyframePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        pickedImage(uri) { viewModel.addKeyframe(it) }
+    }
+    var fullscreenImage by remember { mutableStateOf<Bitmap?>(null) }
 
     // Refresh model list when screen becomes visible (e.g., after navigating back from downloads)
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -200,7 +206,9 @@ fun VideoGeneratorScreen(
                         VideoImageToVideoCard(
                             viewModel = viewModel,
                             onPickImage = { imagePickerLauncher.launch("image/*") },
-                            onShowImage = { showInputImageFullscreen = true }
+                            onPickEndImage = { endImagePickerLauncher.launch("image/*") },
+                            onAddKeyframe = { keyframePickerLauncher.launch("image/*") },
+                            onShowImage = { fullscreenImage = it }
                         )
                         VideoGenerateButton(viewModel)
                         // Only for a generation (which may load the model first). A load started
@@ -276,22 +284,22 @@ fun VideoGeneratorScreen(
         }
     }
 
-    // Fullscreen start image viewer
-    val fullscreenImage = viewModel.initImage
-    if (showInputImageFullscreen && fullscreenImage != null) {
+    // Fullscreen viewer for a start, end or keyframe image
+    val shownImage = fullscreenImage
+    if (shownImage != null) {
         androidx.compose.ui.window.Dialog(
-            onDismissRequest = { showInputImageFullscreen = false },
+            onDismissRequest = { fullscreenImage = null },
             properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(androidx.compose.ui.graphics.Color.Black)
-                    .clickable { showInputImageFullscreen = false },
+                    .clickable { fullscreenImage = null },
                 contentAlignment = Alignment.Center
             ) {
                 Image(
-                    bitmap = fullscreenImage.asImageBitmap(),
+                    bitmap = shownImage.asImageBitmap(),
                     contentDescription = stringResource(R.string.video_generator_input_image),
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Fit
@@ -306,7 +314,7 @@ fun VideoGeneratorScreen(
                     color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.6f)
                 ) {
                     IconButton(
-                        onClick = { showInputImageFullscreen = false },
+                        onClick = { fullscreenImage = null },
                         modifier = Modifier.fillMaxSize()
                     ) {
                         Icon(
@@ -353,17 +361,29 @@ private fun VideoPromptCard(viewModel: VideoGeneratorViewModel, minLines: Int, m
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Spacer(modifier = Modifier.height(8.dp))
+            // A detailed example the user can tap to use; kept in English in every locale (the models are prompted in English).
+            SuggestionChip(
+                onClick = { viewModel.prompt = VIDEO_EXAMPLE_PROMPT },
+                label = { Text(VIDEO_EXAMPLE_PROMPT, maxLines = 2) },
+                enabled = !viewModel.isBusy
+            )
         }
     }
 }
+
+private const val VIDEO_EXAMPLE_PROMPT = "A red fox running through snow in a forest, sunlight, cinematic"
 
 @Composable
 private fun VideoImageToVideoCard(
     viewModel: VideoGeneratorViewModel,
     onPickImage: () -> Unit,
-    onShowImage: () -> Unit
+    onPickEndImage: () -> Unit,
+    onAddKeyframe: () -> Unit,
+    onShowImage: (Bitmap) -> Unit
 ) {
     val enabled = !viewModel.isBusy
+    val lastFrame = (viewModel.numFrames - 1).coerceAtLeast(1)
     Card(
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -373,43 +393,152 @@ private fun VideoImageToVideoCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Same as Image Generator's Image-to-Image: picking a start image switches to image to video.
+            // Same as Image Generator's Image-to-Image: picking an image switches to image to video.
             Text(
                 text = stringResource(R.string.video_generator_image_to_video),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Bold
             )
+            Text(
+                text = stringResource(R.string.video_generator_image_options_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+            ConditionImageRow(
+                label = stringResource(
+                    if (viewModel.initImage != null) R.string.video_generator_change_image else R.string.video_generator_select_image
+                ),
+                image = viewModel.initImage,
+                description = stringResource(R.string.video_generator_input_image),
+                enabled = enabled,
+                onPick = onPickImage,
+                onShow = onShowImage,
+                onRemove = { viewModel.initImage = null },
+                strength = viewModel.initStrength,
+                onStrength = { viewModel.initStrength = it }
+            )
+
+            ConditionImageRow(
+                label = stringResource(
+                    if (viewModel.endImage != null) R.string.video_generator_change_end_image else R.string.video_generator_select_end_image
+                ),
+                image = viewModel.endImage,
+                description = stringResource(R.string.video_generator_end_image),
+                enabled = enabled,
+                onPick = onPickEndImage,
+                onShow = onShowImage,
+                onRemove = { viewModel.endImage = null },
+                strength = viewModel.endStrength,
+                onStrength = { viewModel.endStrength = it }
+            )
+
+            viewModel.keyframes.forEachIndexed { index, keyframe ->
+                ConditionImageRow(
+                    label = stringResource(R.string.video_generator_keyframe, index + 1),
+                    image = keyframe.image,
+                    description = stringResource(R.string.video_generator_keyframe, index + 1),
+                    enabled = enabled,
+                    onPick = null,
+                    onShow = onShowImage,
+                    onRemove = { viewModel.removeKeyframe(index) },
+                    strength = keyframe.strength,
+                    onStrength = { viewModel.updateKeyframe(index, keyframe.copy(strength = it)) },
+                    frame = keyframe.frame.coerceIn(1, lastFrame),
+                    lastFrame = lastFrame,
+                    onFrame = { viewModel.updateKeyframe(index, keyframe.copy(frame = it)) }
+                )
+            }
+
+            OutlinedButton(
+                onClick = onAddKeyframe,
+                enabled = enabled,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
+                Icon(Icons.Default.Add, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.video_generator_add_keyframe))
+            }
+        }
+    }
+}
+
+// One conditioning image: a pick button (start and end image) or a title (keyframe), its thumbnail, and once set
+// a strength slider and, for a keyframe, the frame it appears at.
+@Composable
+private fun ConditionImageRow(
+    label: String,
+    image: Bitmap?,
+    description: String,
+    enabled: Boolean,
+    onPick: (() -> Unit)?,
+    onShow: (Bitmap) -> Unit,
+    onRemove: () -> Unit,
+    strength: Float,
+    onStrength: (Float) -> Unit,
+    frame: Int? = null,
+    lastFrame: Int = 1,
+    onFrame: (Int) -> Unit = {}
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onPick != null) {
                 OutlinedButton(
-                    onClick = onPickImage,
+                    onClick = onPick,
                     enabled = enabled,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.Image, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        stringResource(
-                            if (viewModel.initImage != null) R.string.video_generator_change_image
-                            else R.string.video_generator_select_image
-                        )
-                    )
+                    Text(label)
                 }
-
-                viewModel.initImage?.let { bitmap ->
-                    StartImageThumbnail(
-                        bitmap = bitmap,
-                        enabled = enabled,
-                        onClick = onShowImage,
-                        onRemoveClick = { viewModel.initImage = null }
-                    )
-                }
+            } else {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
             }
+            image?.let { bitmap ->
+                StartImageThumbnail(
+                    bitmap = bitmap,
+                    description = description,
+                    enabled = enabled,
+                    onClick = { onShow(bitmap) },
+                    onRemoveClick = onRemove
+                )
+            }
+        }
+        if (image != null) {
+            if (frame != null) {
+                Text(
+                    text = stringResource(R.string.video_generator_keyframe_frame, frame + 1, lastFrame + 1),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = frame.toFloat(),
+                    onValueChange = { onFrame(Math.round(it)) },
+                    valueRange = 1f..lastFrame.toFloat(),
+                    enabled = enabled && lastFrame > 1
+                )
+            }
+            Text(
+                text = stringResource(R.string.video_generator_image_strength, Math.round(strength * 100)),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Slider(
+                value = strength,
+                onValueChange = { onStrength((Math.round(it * 20) / 20f).coerceIn(0.05f, 1f)) },
+                valueRange = 0.05f..1f,
+                enabled = enabled
+            )
         }
     }
 }
@@ -417,6 +546,7 @@ private fun VideoImageToVideoCard(
 @Composable
 private fun StartImageThumbnail(
     bitmap: Bitmap,
+    description: String,
     enabled: Boolean,
     onClick: () -> Unit,
     onRemoveClick: () -> Unit
@@ -430,7 +560,7 @@ private fun StartImageThumbnail(
         ) {
             Image(
                 bitmap = bitmap.asImageBitmap(),
-                contentDescription = stringResource(R.string.video_generator_input_image),
+                contentDescription = description,
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
@@ -683,8 +813,8 @@ private fun LoopingVideoPlayer(
     }
 }
 
-/** Letterboxes the video inside the TextureView (VideoView did this itself). */
-private fun fitVideo(view: TextureView, videoWidth: Int, videoHeight: Int) {
+/** Letterboxes the video inside the TextureView (VideoView did this itself). Also used by GeneratedMediaViewer. */
+internal fun fitVideo(view: TextureView, videoWidth: Int, videoHeight: Int) {
     if (videoWidth <= 0 || videoHeight <= 0 || view.width <= 0 || view.height <= 0) return
     val viewWidth = view.width.toFloat()
     val viewHeight = view.height.toFloat()
@@ -695,7 +825,9 @@ private fun fitVideo(view: TextureView, videoWidth: Int, videoHeight: Int) {
 }
 
 private fun backendLabelRes(backend: VideoGenBackend): Int = when (backend) {
-    VideoGenBackend.NPU -> R.string.video_generator_backend_npu
+    // "Qualcomm Hexagon" only on Snapdragon; MediaTek and Google Tensor NPU builds show plain "NPU".
+    VideoGenBackend.NPU -> if (android.os.Build.SOC_MANUFACTURER.contains("qualcomm", ignoreCase = true))
+        R.string.video_generator_backend_npu else R.string.video_generator_backend_npu_plain
     VideoGenBackend.GPU -> if (VideoGenEngine.gpuUsesOpenCl()) R.string.video_generator_backend_gpu_opencl else R.string.video_generator_backend_gpu
     VideoGenBackend.CPU -> R.string.backend_cpu
 }
@@ -935,6 +1067,8 @@ private fun VideoGeneratorSettingsSheet(
                             OutlinedButton(
                                 onClick = { viewModel.unloadModel() },
                                 modifier = Modifier.fillMaxWidth(),
+                                // Generating has its own Cancel; unloading under a running native call crashed (vitals 4.7.2).
+                                enabled = !busy,
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error
@@ -968,26 +1102,41 @@ private fun VideoGeneratorSettingsSheet(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // Steps slider (4-8)
-                    Column {
-                        Text(
-                            text = "${stringResource(R.string.video_generator_steps)}: ${viewModel.steps}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Slider(
-                            value = viewModel.steps.toFloat(),
-                            onValueChange = { viewModel.updateSteps(Math.round(it)) },
-                            valueRange = VideoGeneratorViewModel.MIN_STEPS.toFloat()..VideoGeneratorViewModel.MAX_STEPS.toFloat(),
-                            steps = VideoGeneratorViewModel.MAX_STEPS - VideoGeneratorViewModel.MIN_STEPS - 1,
-                            enabled = !busy
-                        )
+                    // Steps slider (4-8, LTX). SANA-Video always runs its fixed sampler schedule, so it has no Steps setting.
+                    if (viewModel.selectedModel?.let(VideoGeneratorViewModel::fixedSteps) == null) {
+                        Column {
+                            Text(
+                                text = "${stringResource(R.string.video_generator_steps)}: ${viewModel.steps}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Slider(
+                                value = viewModel.steps.toFloat(),
+                                onValueChange = { viewModel.updateSteps(Math.round(it)) },
+                                valueRange = VideoGeneratorViewModel.MIN_STEPS.toFloat()..VideoGeneratorViewModel.MAX_STEPS.toFloat(),
+                                steps = VideoGeneratorViewModel.MAX_STEPS - VideoGeneratorViewModel.MIN_STEPS - 1,
+                                enabled = !busy
+                            )
+                        }
                     }
 
                     val dimensionRange = VideoGeneratorViewModel.MIN_DIMENSION.toFloat()..VideoGeneratorViewModel.MAX_DIMENSION.toFloat()
                     val dimensionSteps = (VideoGeneratorViewModel.MAX_DIMENSION - VideoGeneratorViewModel.MIN_DIMENSION) /
                         VideoGeneratorViewModel.DIMENSION_STEP - 1
 
+                    // NPU builds have a fixed size and length: no width, height or frames sliders, only a note.
+                    if (viewModel.sizeLocked) {
+                        Text(
+                            text = stringResource(
+                                R.string.video_generator_npu_fixed_size,
+                                viewModel.width,
+                                viewModel.height,
+                                viewModel.numFrames
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
                     // Width slider (multiples of 32)
                     Column {
                         Text(
@@ -1000,7 +1149,7 @@ private fun VideoGeneratorSettingsSheet(
                             onValueChange = { viewModel.updateWidth(Math.round(it)) },
                             valueRange = dimensionRange,
                             steps = dimensionSteps,
-                            enabled = !busy && !viewModel.sizeLocked
+                            enabled = !busy
                         )
                     }
 
@@ -1016,7 +1165,7 @@ private fun VideoGeneratorSettingsSheet(
                             onValueChange = { viewModel.updateHeight(Math.round(it)) },
                             valueRange = dimensionRange,
                             steps = dimensionSteps,
-                            enabled = !busy && !viewModel.sizeLocked
+                            enabled = !busy
                         )
                     }
 
@@ -1040,24 +1189,13 @@ private fun VideoGeneratorSettingsSheet(
                             onValueChange = { viewModel.updateFrames(Math.round(it)) },
                             valueRange = VideoGeneratorViewModel.MIN_FRAMES.toFloat()..VideoGeneratorViewModel.MAX_FRAMES.toFloat(),
                             steps = (VideoGeneratorViewModel.MAX_FRAMES - VideoGeneratorViewModel.MIN_FRAMES) / 8 - 1,
-                            enabled = !busy && !viewModel.sizeLocked
+                            enabled = !busy
                         )
-                        if (viewModel.sizeLocked) {
-                            Text(
-                                text = stringResource(
-                                    R.string.video_generator_npu_fixed_size,
-                                    viewModel.width,
-                                    viewModel.height,
-                                    viewModel.numFrames
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    }
                     }
 
-                    // FPS slider
-                    Column {
+                    // FPS slider (SANA-Video always writes at its own 16 fps, so it has none)
+                    if (viewModel.selectedModel?.modelFormat != com.llmhub.llmhub.videogen.VideoGenFormats.SANA) Column {
                         Text(
                             text = "${stringResource(R.string.video_generator_fps)}: ${viewModel.fps}",
                             style = MaterialTheme.typography.bodyMedium,

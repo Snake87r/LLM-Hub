@@ -76,18 +76,73 @@ data class ModelConfig(
     }
 }
 
-class ModelPreferences(private val context: Context) {
+/**
+ * The feature a model's load settings belong to. Every feature keeps its own settings per model (backend, NPU device,
+ * context, GPU layers, thinking, MTP, flash streaming, sampling); nothing is shared between features. AI Chat's
+ * settings use no scope (the keys saved before features had their own).
+ */
+object ConfigScope {
+    const val TRANSLATOR = "translator"
+    const val WRITING_AID = "writing_aid"
+    const val SCAM_DETECTOR = "scam_detector"
+    const val CREATOR = "creator"
+    const val VIBE_CODER = "vibe_coder"
+    const val AGENT = "agent"
+    const val TRANSCRIBER = "transcriber"
+    const val VIBE_VOICE = "vibe_voice"
+    const val LIVE_CAMERA = "live_camera"
+    /** The Translator's conversation mode (LFM3 Omni): its own settings, apart from the Translator's text mode. */
+    const val LIVE_TRANSLATOR = "live_translator"
+}
+
+/**
+ * Per-model load settings of one feature: [scope] is a [ConfigScope] value, or null for AI Chat.
+ */
+class ModelPreferences(private val context: Context, val scope: String? = null) {
     companion object {
         private val MODEL_CONFIGS_KEY = stringPreferencesKey("model_configs_json")
+
+        /**
+         * The feature that loaded the model now in memory. The engines read settings that apply while a model runs
+         * (MTP, flash streaming, thinking level, a backend nobody passed) from this feature's settings, so a model
+         * loaded by the Translator runs with the Translator's settings, not AI Chat's.
+         */
+        @Volatile
+        var activeScope: String? = null
+
+        /** The settings of the feature that loaded the model now in memory ([activeScope]). */
+        fun active(context: Context) = ModelPreferences(context, activeScope)
+
+        // The stored JSON as last read or written, so a model sheet can show a picked model's settings in the same
+        // frame (peekModelConfig) instead of a frame later from DataStore.
+        @Volatile
+        private var snapshot: String? = null
     }
+
+    /**
+     * The saved config from the in-memory copy, without waiting for DataStore: null when that copy is not loaded yet
+     * (any getModelConfig loads it), otherwise a result holding the config or null when none is saved.
+     */
+    fun peekModelConfig(modelName: String): Result<ModelConfig?>? {
+        val json = snapshot ?: return null
+        return runCatching {
+            val root = JSONObject(json)
+            val key = key(modelName)
+            if (root.has(key)) ModelConfig.fromJson(root.getJSONObject(key)) else null
+        }
+    }
+
+    private fun key(modelName: String) = scope?.let { "$it::$modelName" } ?: modelName
 
     suspend fun getModelConfig(modelName: String): ModelConfig? {
         val data = context.dataStore.data.first()
+        snapshot = data[MODEL_CONFIGS_KEY] ?: "{}"
         val jsonStr = data[MODEL_CONFIGS_KEY] ?: return null
         try {
             val root = JSONObject(jsonStr)
-            if (!root.has(modelName)) return null
-            val obj = root.getJSONObject(modelName)
+            val key = key(modelName)
+            if (!root.has(key)) return null
+            val obj = root.getJSONObject(key)
             return ModelConfig.fromJson(obj)
         } catch (_: Exception) {
             return null
@@ -99,13 +154,14 @@ class ModelPreferences(private val context: Context) {
             val current = prefs[MODEL_CONFIGS_KEY] ?: "{}"
             try {
                 val root = JSONObject(current)
-                root.put(modelName, config.toJson())
+                root.put(key(modelName), config.toJson())
                 prefs[MODEL_CONFIGS_KEY] = root.toString()
             } catch (e: Exception) {
                 val root = JSONObject()
-                root.put(modelName, config.toJson())
+                root.put(key(modelName), config.toJson())
                 prefs[MODEL_CONFIGS_KEY] = root.toString()
             }
+            snapshot = prefs[MODEL_CONFIGS_KEY]
         }
     }
 
@@ -114,9 +170,10 @@ class ModelPreferences(private val context: Context) {
             val current = prefs[MODEL_CONFIGS_KEY] ?: return@edit
             try {
                 val root = JSONObject(current)
-                if (root.has(modelName)) {
-                    root.remove(modelName)
+                if (root.has(key(modelName))) {
+                    root.remove(key(modelName))
                     prefs[MODEL_CONFIGS_KEY] = root.toString()
+                    snapshot = prefs[MODEL_CONFIGS_KEY]
                 }
             } catch (_: Exception) {
                 // if parsing fails do nothing

@@ -1,18 +1,17 @@
 package com.llmhub.llmhub.viewmodels
 
 import android.app.Application
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import com.llmhub.llmhub.videogen.VideoKeyframe
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -20,7 +19,8 @@ import androidx.lifecycle.viewModelScope
 import com.llmhub.llmhub.R
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.ModelData
-import com.llmhub.llmhub.data.hasCompleteDownloadedBundle
+import com.llmhub.llmhub.data.DownloadedModelsRecord
+import com.llmhub.llmhub.data.ModelAvailabilityProvider
 import com.llmhub.llmhub.data.isVideoGenerationModel
 import com.llmhub.llmhub.videogen.VideoGenBackend
 import com.llmhub.llmhub.videogen.VideoGenEngine
@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -53,6 +54,12 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
         const val MIN_STEPS = 4
         // LTX-Video 0.9.8 distilled has 8 trained timesteps; fewer steps pick a subset of them.
         const val MAX_STEPS = 8
+        // SANA-Video's DPM-Solver++ schedule in pipeline.json has 20 steps (SanaLiteRtVideoRuntime); the slider does not apply.
+        private const val SANA_STEPS = 20
+
+        /** The step count a model always runs, or null when the Steps slider sets it. */
+        fun fixedSteps(model: com.llmhub.llmhub.data.LLMModel): Int? =
+            if (model.modelFormat == com.llmhub.llmhub.videogen.VideoGenFormats.SANA) SANA_STEPS else null
         const val MIN_DIMENSION = 320
         const val MAX_DIMENSION = 768
         const val DIMENSION_STEP = 32
@@ -109,7 +116,25 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
     var seed by mutableLongStateOf(prefs.getLong("seed", (0..999999).random().toLong()))
         private set
 
+    // Image conditioning: the first frame, the last frame and keyframes in between (LTX-Video).
     var initImage by mutableStateOf<Bitmap?>(null)
+    var initStrength by mutableFloatStateOf(1f)
+    var endImage by mutableStateOf<Bitmap?>(null)
+    var endStrength by mutableFloatStateOf(1f)
+    val keyframes = mutableStateListOf<VideoKeyframe>()
+
+    fun addKeyframe(image: Bitmap) {
+        // A new keyframe starts mid-clip, away from the start and end frames.
+        keyframes += VideoKeyframe(image, frame = (numFrames - 1) / 2, strength = 1f)
+    }
+
+    fun updateKeyframe(index: Int, keyframe: VideoKeyframe) {
+        if (index in keyframes.indices) keyframes[index] = keyframe
+    }
+
+    fun removeKeyframe(index: Int) {
+        if (index in keyframes.indices) keyframes.removeAt(index)
+    }
 
     var isLoading by mutableStateOf(false)
         private set
@@ -123,20 +148,34 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
     var resultSize by mutableStateOf(512 to 320)
         private set
 
+    var isUnloading by mutableStateOf(false)
+        private set
+
     private var workJob: Job? = null
+    private var unloadJob: Job? = null
     private var cancelRequested = false
 
-    val isBusy: Boolean get() = isLoading || isGenerating
+    val isBusy: Boolean get() = isLoading || isGenerating || isUnloading
 
     /** NPU models run graphs compiled for a single resolution and length. */
     val sizeLocked: Boolean get() = selectedModel?.let(VideoGenEngine::fixedShape) != null
 
     /**
-     * Same as Music Generator: the downloaded video models are found synchronously (file checks
-     * only), so the main screen is there on the first frame with the last used model selected.
+     * Same as Music Generator: the downloaded video models come from the saved download record (no file checks), read
+     * synchronously so the main screen is there on the first frame with the last used model selected. The record is
+     * built once in the background if this screen is opened before any other model screen.
      */
     fun refreshModels() {
-        val models = ModelData.videoGenerationModels.filter { it.hasCompleteDownloadedBundle(appContext) }
+        val names = DownloadedModelsRecord.names(appContext)
+        if (names != null) {
+            showModels(names)
+        } else {
+            viewModelScope.launch { showModels(ModelAvailabilityProvider.downloadedNames(appContext)) }
+        }
+    }
+
+    private fun showModels(downloadedNames: Set<String>) {
+        val models = ModelData.videoGenerationModels.filter { it.name in downloadedNames }
         _availableModels.value = models
         val current = selectedModel
         if (current == null || models.none { it.name == current.name }) {
@@ -247,10 +286,28 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    /**
+     * Freeing the native model while a load or generation still runs aborted in nativeFree
+     * (GGML_ASSERT(!graph_active_), Play vitals 4.7.2). Native work cannot be interrupted mid-call: signal cancel,
+     * wait for the work to return, then free off the main thread, the same as [onCleared].
+     */
     fun unloadModel() {
-        if (isBusy) cancel()
-        engine.unload()
+        if (isUnloading) return
         loadError = null
+        val running = workJob?.takeIf { !it.isCompleted }
+        if (running != null) {
+            cancelRequested = true
+            engine.cancel()
+        }
+        isUnloading = true
+        unloadJob = viewModelScope.launch {
+            try {
+                running?.join()
+                withContext(Dispatchers.IO) { engine.unload() }
+            } finally {
+                isUnloading = false
+            }
+        }
     }
 
     /** Generate does not need a loaded model: [generate] loads the selected one first (like Image Generator). */
@@ -265,13 +322,18 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
         val request = VideoGenRequest(
             prompt = prompt.trim(),
             negativePrompt = negativePrompt.trim(),
-            width = snapDimension(width),
-            height = snapDimension(height),
-            numFrames = snapFrames(numFrames),
+            // NPU builds have a fixed shape (5 s clips are 121 frames, above the 97-frame slider limit): send it as is.
+            width = if (sizeLocked) width else snapDimension(width),
+            height = if (sizeLocked) height else snapDimension(height),
+            numFrames = if (sizeLocked) numFrames else snapFrames(numFrames),
             fps = fps,
             steps = steps,
             seed = seed,
-            initImage = initImage
+            initImage = initImage,
+            initStrength = initStrength,
+            endImage = endImage,
+            endStrength = endStrength,
+            keyframes = keyframes.toList()
         )
         cancelRequested = false
         loadError = null
@@ -297,7 +359,9 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
                 }
                 outcome.onSuccess {
                     result = it
-                    resultSize = request.width to request.height
+                    // Debug screenshot mock mode: the mock video's own size.
+                    resultSize = com.llmhub.llmhub.debug.ScreenshotHooks.mockVideoInfo(it.videoFile)
+                        ?.let { (w, h, _) -> w to h } ?: (request.width to request.height)
                 }.onFailure { error ->
                     if (error is CancellationException) throw error
                     Log.e(TAG, "Video generation failed", error)
@@ -345,59 +409,28 @@ class VideoGeneratorViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    private fun saveVideoToGallery(source: java.io.File): Boolean {
-        if (!source.isFile) return false
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "LLMHub_Video_${System.currentTimeMillis()}.mp4")
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/LLM Hub")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
-        }
-        val resolver = appContext.contentResolver
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-        }
-        val uri = try {
-            resolver.insert(collection, values)
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to create MediaStore entry", e)
-            null
-        } ?: return false
-        return try {
-            resolver.openOutputStream(uri)?.use { output -> source.inputStream().use { it.copyTo(output) } }
-                ?: error("Could not open MediaStore output")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                values.clear()
-                values.put(MediaStore.Video.Media.IS_PENDING, 0)
-                resolver.update(uri, values, null, null)
-            }
-            true
-        } catch (e: Throwable) {
-            resolver.delete(uri, null, null)
-            Log.e(TAG, "Failed to save video", e)
-            false
-        }
-    }
+    /** Movies/LLM Hub, through the save Settings > Storage also uses. */
+    private fun saveVideoToGallery(source: java.io.File): Boolean =
+        com.llmhub.llmhub.data.GeneratedMedia.saveVideo(appContext, source)
 
     // Last: every property above is initialized before the first refresh.
     init {
         refreshModels()
+        // Debug screenshot mock mode: the image the mock video was made from is the first frame.
+        com.llmhub.llmhub.debug.ScreenshotHooks.mockBitmap("video_input.png")?.let { initImage = it }
     }
 
     override fun onCleared() {
         // isCompleted, not isActive: viewModelScope is cancelled before onCleared(), so a running
         // generation is already "not active" while its native call still runs, and freeing then
         // aborted in nativeFree (GGML_ASSERT(!graph_active_), Play vitals 4.5.2-4.5.3).
-        val running = workJob?.takeIf { !it.isCompleted }
-        if (running != null) {
+        // An Unload tap still freeing the model counts too: a second free alongside it would release the runtime twice.
+        val running = listOfNotNull(workJob, unloadJob).filter { !it.isCompleted }
+        if (running.isNotEmpty()) {
             // Native work cannot be interrupted mid-call: signal cancel, then unload once it returns.
             engine.cancel()
             CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-                running.join()
+                running.joinAll()
                 engine.unload()
             }
         } else {

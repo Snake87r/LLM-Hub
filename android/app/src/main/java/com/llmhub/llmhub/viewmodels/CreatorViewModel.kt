@@ -4,6 +4,12 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.llmhub.llmhub.data.isLiteRtLmGemma4_12B
+import com.llmhub.llmhub.data.defaultLlmBackend
+import com.llmhub.llmhub.data.DeviceInfo
+import com.llmhub.llmhub.data.ModelPreferences
+import com.llmhub.llmhub.data.ConfigScope
+import com.llmhub.llmhub.data.isLfm3
 import com.llmhub.llmhub.data.CreatorEntity
 import com.llmhub.llmhub.inference.InferenceService
 import com.llmhub.llmhub.inference.UnifiedInferenceService
@@ -14,7 +20,7 @@ import com.llmhub.llmhub.data.featureThinking
 import com.llmhub.llmhub.data.putFeatureThinking
 import com.llmhub.llmhub.data.effectiveContextWindow
 import com.llmhub.llmhub.data.ModelAvailabilityProvider
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,15 +45,6 @@ class CreatorViewModel(
 
     fun isRetainingModelForChat(): Boolean = preserveLoadedModelForChat
 
-    fun renameCreator(creatorId: String, newName: String) {
-        viewModelScope.launch {
-            val creator = repository.getCreatorById(creatorId)
-            if (creator != null) {
-                repository.insertCreator(creator.copy(name = newName))
-            }
-        }
-    }
-
     private val prefs = context.getSharedPreferences("creator_prefs", Context.MODE_PRIVATE)
     private val unloadMutex = Mutex()
 
@@ -67,8 +64,8 @@ class CreatorViewModel(
     private val _selectedModel = MutableStateFlow<LLMModel?>(null)
     val selectedModel: StateFlow<LLMModel?> = _selectedModel.asStateFlow()
 
-    private val _selectedBackend = MutableStateFlow<LlmInference.Backend?>(null)
-    val selectedBackend: StateFlow<LlmInference.Backend?> = _selectedBackend.asStateFlow()
+    private val _selectedBackend = MutableStateFlow<LlmBackend?>(null)
+    val selectedBackend: StateFlow<LlmBackend?> = _selectedBackend.asStateFlow()
 
     private val _selectedNpuDeviceId = MutableStateFlow<String?>(null)
     val selectedNpuDeviceId: StateFlow<String?> = _selectedNpuDeviceId.asStateFlow()
@@ -105,11 +102,11 @@ class CreatorViewModel(
     }
 
     private fun loadSavedSettings() {
-        val savedBackendName = prefs.getString("selected_backend", LlmInference.Backend.GPU.name)
+        val savedBackendName = prefs.getString("selected_backend", LlmBackend.CPU.name)
         _selectedBackend.value = try {
-            LlmInference.Backend.valueOf(savedBackendName ?: LlmInference.Backend.GPU.name)
+            LlmBackend.valueOf(savedBackendName ?: LlmBackend.CPU.name)
         } catch (_: IllegalArgumentException) {
-            LlmInference.Backend.GPU
+            LlmBackend.CPU
         }
         _selectedNpuDeviceId.value = prefs.getString("selected_npu_device", null)
         _selectedNGpuLayers.value = prefs.getInt("n_gpu_layers", 999).let { if (it == 999) null else it }
@@ -123,8 +120,8 @@ class CreatorViewModel(
                     _selectedModel.value = model
                     val savedTokens = prefs.getInt("max_tokens_${model.name}", minOf(4096, model.effectiveContextWindow(context)))
                     _selectedMaxTokens.value = savedTokens.coerceIn(1, model.effectiveContextWindow(context))
-                    if (!model.supportsGpu && _selectedBackend.value == LlmInference.Backend.GPU) {
-                        _selectedBackend.value = LlmInference.Backend.CPU
+                    if (!model.supportsGpu && _selectedBackend.value == LlmBackend.GPU) {
+                        _selectedBackend.value = LlmBackend.CPU
                     }
                 }
             }
@@ -179,9 +176,9 @@ class CreatorViewModel(
                     val savedTokens = prefs.getInt("max_tokens_${it.name}", minOf(4096, it.effectiveContextWindow(context)))
                     _selectedMaxTokens.value = savedTokens.coerceIn(1, it.effectiveContextWindow(context))
                     _selectedBackend.value = if (it.supportsGpu) {
-                        _selectedBackend.value ?: LlmInference.Backend.GPU
+                        (if (!prefs.contains("selected_backend") || it.isLiteRtLmGemma4_12B()) it.defaultLlmBackend() else _selectedBackend.value ?: it.defaultLlmBackend())
                     } else {
-                        LlmInference.Backend.CPU
+                        LlmBackend.CPU
                     }
                 }
             }
@@ -198,20 +195,8 @@ class CreatorViewModel(
         val savedTokens = prefs.getInt("max_tokens_${model.name}", minOf(4096, model.effectiveContextWindow(context)))
         _selectedMaxTokens.value = savedTokens.coerceIn(1, model.effectiveContextWindow(context))
 
-        val isGemma4_12B = model.modelFormat == "litertlm" && (model.name.contains("Gemma-4 12B", ignoreCase = true) || model.name.contains("Gemma 4 12B", ignoreCase = true))
-        if (isGemma4_12B) {
-            _selectedBackend.value = LlmInference.Backend.GPU
-            _selectedNpuDeviceId.value = null
-        } else if (model.modelFormat == "gguf") {
-            _selectedBackend.value = LlmInference.Backend.CPU
-            _selectedNpuDeviceId.value = null
-        } else {
-            _selectedBackend.value = if (model.supportsGpu) {
-                _selectedBackend.value ?: LlmInference.Backend.GPU
-            } else {
-                LlmInference.Backend.CPU
-            }
-        }
+        _selectedBackend.value = model.defaultLlmBackend()
+        if (model.isLiteRtLmGemma4_12B() || model.modelFormat == "gguf") _selectedNpuDeviceId.value = null
 
         saveSettings()
     }
@@ -223,7 +208,7 @@ class CreatorViewModel(
         applyGenerationParametersToService()
     }
 
-    fun selectBackend(backend: LlmInference.Backend, deviceId: String? = null) {
+    fun selectBackend(backend: LlmBackend, deviceId: String? = null) {
         if (_isModelLoaded.value && _selectedBackend.value != backend) {
             unloadModel()
         }
@@ -242,14 +227,38 @@ class CreatorViewModel(
 
     fun lfm3Thinking(model: LLMModel): Boolean = prefs.featureThinking(model, "enable_thinking", true)
 
+    /** Creator's saved context window for [model] (the sheet shows it when switching to that model). */
+    fun savedMaxTokens(model: LLMModel): Int = prefs.getInt("max_tokens_${model.name}", minOf(4096, model.contextWindowSize))
+
     fun setEnableThinking(enabled: Boolean) {
         _enableThinking.value = enabled
         prefs.edit().putFeatureThinking(_selectedModel.value, "enable_thinking", enabled).apply()
         applyGenerationParametersToService()
     }
 
-    suspend fun loadModelInternal() {
+    /**
+     * Loads the selected model. [lazy] is a load started by Generate rather than by the sheet's Load button: it uses the
+     * model's saved settings, which are what the model sheet shows (backend, NPU device, GPU layers), instead of this
+     * feature's last backend, which belonged to whatever model was loaded before.
+     */
+    suspend fun loadModelInternal(lazy: Boolean = false) {
         val model = _selectedModel.value ?: return
+        if (lazy) {
+            val saved = ModelPreferences(context, ConfigScope.CREATOR).getModelConfig(model.name)
+            val savedBackend = saved?.backend?.let { runCatching { LlmBackend.valueOf(it) }.getOrNull() }
+            val backend = when {
+                model.isLiteRtLmGemma4_12B() -> LlmBackend.GPU
+                !DeviceInfo.offersGpu(model) -> LlmBackend.CPU
+                savedBackend != null -> savedBackend
+                else -> model.defaultLlmBackend()
+            }
+            _selectedBackend.value = backend
+            _selectedNpuDeviceId.value = if (backend == LlmBackend.GPU && saved?.deviceId == "dev0") "dev0" else null
+            _selectedNGpuLayers.value = saved?.nGpuLayers?.takeIf { it != 999 }
+            // The sheet shows the saved thinking switch, except for LFM3, whose switch is this feature's own.
+            if (saved != null && !model.isLfm3()) _enableThinking.value = saved.enableThinking
+            saveSettings()
+        }
         val backend = _selectedBackend.value ?: return
         _isLoading.value = true
         _error.value = null
@@ -260,6 +269,7 @@ class CreatorViewModel(
             applyGenerationParametersToService()
             (inferenceService as? UnifiedInferenceService)?.setAgentToolsEnabled(false)
 
+            ModelPreferences.activeScope = ConfigScope.CREATOR
             val success = inferenceService.loadModel(
                 model = model,
                 preferredBackend = backend,
@@ -329,7 +339,7 @@ class CreatorViewModel(
             try {
                 // Ensure model is loaded
                 if (!_isModelLoaded.value) {
-                    loadModelInternal()
+                    loadModelInternal(lazy = true)
                     if (!_isModelLoaded.value) {
                         _isGenerating.value = false
                         return@launch

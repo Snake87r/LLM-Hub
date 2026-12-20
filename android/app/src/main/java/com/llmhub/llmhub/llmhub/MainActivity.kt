@@ -85,6 +85,7 @@ class MainActivity : ComponentActivity() {
         val chatRepository = app.chatRepository
         val chatViewModelFactory = ChatViewModelFactory(app, chatRepository, this)
         val showCrashNotice = CrashNotice.consumeOnLaunch(this)
+        val crashedWithGgufLayers = showCrashNotice && CrashNotice.crashedWithGgufLayersOnAccelerator(this)
 
         // Initialize ThemeViewModel
         themeViewModel = ThemeViewModel(this)
@@ -103,8 +104,8 @@ class MainActivity : ComponentActivity() {
             // Apply locale (updates Context resources + AppCompat locales)
             LocaleHelper.setLocale(this@MainActivity, currentLanguage)
 
-            // RTL locales: Persian (fa), Arabic (ar), Hebrew (he/iw)
-            val isRtl = currentLanguage in setOf("fa", "ar", "he", "iw")
+            // RTL locales: Persian (fa), Arabic (ar), Hebrew (he/iw), Urdu (ur)
+            val isRtl = currentLanguage in setOf("fa", "ar", "he", "iw", "ur")
             val layoutDirection = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
 
             LlmHubTheme(themeMode = currentThemeMode) {
@@ -127,7 +128,14 @@ class MainActivity : ComponentActivity() {
                         AlertDialog(
                             onDismissRequest = { crashNoticeVisible = false },
                             title = { Text(stringResource(R.string.crash_recovery_title)) },
-                            text = { Text(stringResource(R.string.crash_recovery_message)) },
+                            text = {
+                                Text(
+                                    if (crashedWithGgufLayers) {
+                                        stringResource(R.string.crash_recovery_message) + "\n\n" +
+                                            stringResource(R.string.crash_recovery_gguf_layers)
+                                    } else stringResource(R.string.crash_recovery_message)
+                                )
+                            },
                             confirmButton = {
                                 TextButton(onClick = { crashNoticeVisible = false }) {
                                     Text(stringResource(R.string.ok))

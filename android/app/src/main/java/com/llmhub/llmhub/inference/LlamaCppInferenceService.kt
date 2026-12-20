@@ -4,13 +4,16 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import com.llmhub.llmhub.R
 import com.llmhub.llmhub.data.DeviceInfo
+import com.llmhub.llmhub.utils.CrashNotice
 import com.llmhub.llmhub.data.GgufLayerLimits
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.isGemma4GgufThinking
 import com.llmhub.llmhub.data.isInkling2
+import com.llmhub.llmhub.data.isLfm3Omni
+import com.llmhub.llmhub.data.isLfm3Speech
 import com.llmhub.llmhub.data.effectiveContextWindow
 import com.llmhub.llmhub.data.isOtherCatalogModelsProjector
 import com.llmhub.llmhub.data.localFileName
@@ -34,11 +37,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** Gets a transcription's text as it is written (nativeVoiceTranscribe). */
+fun interface LlamaCppTextSink {
+    fun onText(text: String)
+}
+
 internal interface LlamaCppRuntime {
     fun nativeInit(libraryDir: String, htpDir: String?): Int
     /** [flashAttention]: -1 lets llama.cpp decide, 0 disables it, 1 enables it. */
     fun nativeLoadModel(modelPath: String, mmprojPath: String?, contextSize: Int, threadCount: Int, deviceName: String?, gpuLayers: Int, flashAttention: Int): Int
     fun nativeSupportsVision(): Boolean
+    /** The device of the next load's LFM3 speech projector (null: the CPU); only llama_cpp_jni.cpp has accelerators. */
+    fun nativeSetSpeechProjectorDevice(deviceName: String?) {}
     fun nativeMediaMarker(): String
     fun nativeFormatChat(roles: Array<String>, contents: Array<String>): String?
     fun nativeStartCompletion(formattedPrompt: String, imagePaths: Array<String>, maxTokens: Int, temperature: Float, topK: Int, topP: Float, grammar: String?): Int
@@ -49,6 +59,31 @@ internal interface LlamaCppRuntime {
     fun nativeDecodeSpeed(): Double
     /** Changes on every native load/unload; see llama_cpp_jni.cpp. */
     fun nativeModelEpoch(): Int
+
+    // Spoken conversation with an LFM3 speech model (llmhub_voice.h, LHV_* results); see LlamaCppVoiceSession.
+    // Only llama_cpp_jni.cpp has it: flash streaming (llama_stream_jni.cpp) keeps these defaults.
+    fun nativeSupportsSpeech(): Boolean = false
+    fun nativeVoiceOpen(systemPrompt: String, thinkHeader: Boolean): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeVoiceReset(systemPrompt: String): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeVoiceWarmup(width: Int, height: Int): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeVoiceSetRepeatPenalty(penalty: Float, lastN: Int): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeVoiceAddTextTurn(userText: String, assistantText: String): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeVoiceUserTurn(pcm: FloatArray, frames: Array<ByteArray>?, widths: IntArray?, heights: IntArray?, text: String?): Int = LlamaCppVoiceSession.UNSUPPORTED
+    /** [mode]: LlamaCppVoiceSession.Reply's native value (LHV_REPLY_*). */
+    fun nativeVoiceRespondStart(maxSteps: Int, mode: Int): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeVoiceRespondStep(): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeVoiceEndReply() {}
+    fun nativeVoiceText(): String? = null
+    fun nativeVoicePcm(): FloatArray? = null
+    fun nativeVoiceTranscribe(pcm: FloatArray, language: String?, sink: LlamaCppTextSink?): String? = null
+    fun nativeVoiceSampleRate(): Int = 0
+    fun nativeVoiceContextUse(): IntArray? = null
+    fun nativeVoiceClose() {}
+    fun nativeLiveAsrSupported(): Boolean = false
+    fun nativeLiveAsrStart(): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeLiveAsrPush(pcm: FloatArray, sink: LlamaCppTextSink?): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeLiveAsrFinish(sink: LlamaCppTextSink?): Int = LlamaCppVoiceSession.UNSUPPORTED
+    fun nativeLiveAsrCancel() {}
 }
 
 /** CPU runtime for every arm64 device; loads the best libllmhub_ggml-cpu-* variant for the chip. */
@@ -58,6 +93,9 @@ internal object LlamaCppNative : LlamaCppRuntime {
     }
 
     external fun nativeHasIlrcpc(): Boolean
+
+    /** Per-token hidden states of [text] (n_tokens * n_embd), from a model loaded only for this call; null on failure. */
+    external fun nativeTokenEmbeddings(modelPath: String, text: String, maxTokens: Int, threads: Int): FloatArray?
     external override fun nativeInit(libraryDir: String, htpDir: String?): Int
     external override fun nativeLoadModel(
         modelPath: String,
@@ -69,6 +107,7 @@ internal object LlamaCppNative : LlamaCppRuntime {
         flashAttention: Int,
     ): Int
     external override fun nativeSupportsVision(): Boolean
+    external override fun nativeSetSpeechProjectorDevice(deviceName: String?)
     external override fun nativeMediaMarker(): String
     external override fun nativeFormatChat(roles: Array<String>, contents: Array<String>): String?
     external override fun nativeStartCompletion(
@@ -86,15 +125,37 @@ internal object LlamaCppNative : LlamaCppRuntime {
     external override fun nativeUnload()
     external override fun nativeDecodeSpeed(): Double
     external override fun nativeModelEpoch(): Int
+    external override fun nativeSupportsSpeech(): Boolean
+    external override fun nativeVoiceOpen(systemPrompt: String, thinkHeader: Boolean): Int
+    external override fun nativeVoiceReset(systemPrompt: String): Int
+    external override fun nativeVoiceWarmup(width: Int, height: Int): Int
+    external override fun nativeVoiceSetRepeatPenalty(penalty: Float, lastN: Int): Int
+    external override fun nativeVoiceAddTextTurn(userText: String, assistantText: String): Int
+    external override fun nativeVoiceUserTurn(pcm: FloatArray, frames: Array<ByteArray>?, widths: IntArray?, heights: IntArray?, text: String?): Int
+    external override fun nativeVoiceRespondStart(maxSteps: Int, mode: Int): Int
+    external override fun nativeVoiceRespondStep(): Int
+    external override fun nativeVoiceEndReply()
+    external override fun nativeVoiceText(): String?
+    external override fun nativeVoicePcm(): FloatArray?
+    external override fun nativeVoiceTranscribe(pcm: FloatArray, language: String?, sink: LlamaCppTextSink?): String?
+    external override fun nativeVoiceSampleRate(): Int
+    external override fun nativeVoiceContextUse(): IntArray?
+    external override fun nativeVoiceClose()
+    external override fun nativeLiveAsrSupported(): Boolean
+    external override fun nativeLiveAsrStart(): Int
+    external override fun nativeLiveAsrPush(pcm: FloatArray, sink: LlamaCppTextSink?): Int
+    external override fun nativeLiveAsrFinish(sink: LlamaCppTextSink?): Int
+    external override fun nativeLiveAsrCancel()
 }
 
-/** Official b12631 Snapdragon OpenCL/Hexagon runtime, loaded only for GPU/NPU selection. */
+/** Official b12973 Snapdragon OpenCL/Hexagon runtime, loaded only for GPU/NPU selection. */
 internal object LlamaCppSnapdragonNative : LlamaCppRuntime {
     init { System.loadLibrary("llmhub_llama_snapdragon") }
 
     external override fun nativeInit(libraryDir: String, htpDir: String?): Int
     external override fun nativeLoadModel(modelPath: String, mmprojPath: String?, contextSize: Int, threadCount: Int, deviceName: String?, gpuLayers: Int, flashAttention: Int): Int
     external override fun nativeSupportsVision(): Boolean
+    external override fun nativeSetSpeechProjectorDevice(deviceName: String?)
     external override fun nativeMediaMarker(): String
     external override fun nativeFormatChat(roles: Array<String>, contents: Array<String>): String?
     external override fun nativeStartCompletion(formattedPrompt: String, imagePaths: Array<String>, maxTokens: Int, temperature: Float, topK: Int, topP: Float, grammar: String?): Int
@@ -104,6 +165,27 @@ internal object LlamaCppSnapdragonNative : LlamaCppRuntime {
     external override fun nativeUnload()
     external override fun nativeDecodeSpeed(): Double
     external override fun nativeModelEpoch(): Int
+    external override fun nativeSupportsSpeech(): Boolean
+    external override fun nativeVoiceOpen(systemPrompt: String, thinkHeader: Boolean): Int
+    external override fun nativeVoiceReset(systemPrompt: String): Int
+    external override fun nativeVoiceWarmup(width: Int, height: Int): Int
+    external override fun nativeVoiceSetRepeatPenalty(penalty: Float, lastN: Int): Int
+    external override fun nativeVoiceAddTextTurn(userText: String, assistantText: String): Int
+    external override fun nativeVoiceUserTurn(pcm: FloatArray, frames: Array<ByteArray>?, widths: IntArray?, heights: IntArray?, text: String?): Int
+    external override fun nativeVoiceRespondStart(maxSteps: Int, mode: Int): Int
+    external override fun nativeVoiceRespondStep(): Int
+    external override fun nativeVoiceEndReply()
+    external override fun nativeVoiceText(): String?
+    external override fun nativeVoicePcm(): FloatArray?
+    external override fun nativeVoiceTranscribe(pcm: FloatArray, language: String?, sink: LlamaCppTextSink?): String?
+    external override fun nativeVoiceSampleRate(): Int
+    external override fun nativeVoiceContextUse(): IntArray?
+    external override fun nativeVoiceClose()
+    external override fun nativeLiveAsrSupported(): Boolean
+    external override fun nativeLiveAsrStart(): Int
+    external override fun nativeLiveAsrPush(pcm: FloatArray, sink: LlamaCppTextSink?): Int
+    external override fun nativeLiveAsrFinish(sink: LlamaCppTextSink?): Int
+    external override fun nativeLiveAsrCancel()
 }
 
 /** Portable llama.cpp source with its Vulkan GPU backend. */
@@ -113,6 +195,7 @@ internal object LlamaCppVulkanNative : LlamaCppRuntime {
     external override fun nativeInit(libraryDir: String, htpDir: String?): Int
     external override fun nativeLoadModel(modelPath: String, mmprojPath: String?, contextSize: Int, threadCount: Int, deviceName: String?, gpuLayers: Int, flashAttention: Int): Int
     external override fun nativeSupportsVision(): Boolean
+    external override fun nativeSetSpeechProjectorDevice(deviceName: String?)
     external override fun nativeMediaMarker(): String
     external override fun nativeFormatChat(roles: Array<String>, contents: Array<String>): String?
     external override fun nativeStartCompletion(formattedPrompt: String, imagePaths: Array<String>, maxTokens: Int, temperature: Float, topK: Int, topP: Float, grammar: String?): Int
@@ -122,6 +205,27 @@ internal object LlamaCppVulkanNative : LlamaCppRuntime {
     external override fun nativeUnload()
     external override fun nativeDecodeSpeed(): Double
     external override fun nativeModelEpoch(): Int
+    external override fun nativeSupportsSpeech(): Boolean
+    external override fun nativeVoiceOpen(systemPrompt: String, thinkHeader: Boolean): Int
+    external override fun nativeVoiceReset(systemPrompt: String): Int
+    external override fun nativeVoiceWarmup(width: Int, height: Int): Int
+    external override fun nativeVoiceSetRepeatPenalty(penalty: Float, lastN: Int): Int
+    external override fun nativeVoiceAddTextTurn(userText: String, assistantText: String): Int
+    external override fun nativeVoiceUserTurn(pcm: FloatArray, frames: Array<ByteArray>?, widths: IntArray?, heights: IntArray?, text: String?): Int
+    external override fun nativeVoiceRespondStart(maxSteps: Int, mode: Int): Int
+    external override fun nativeVoiceRespondStep(): Int
+    external override fun nativeVoiceEndReply()
+    external override fun nativeVoiceText(): String?
+    external override fun nativeVoicePcm(): FloatArray?
+    external override fun nativeVoiceTranscribe(pcm: FloatArray, language: String?, sink: LlamaCppTextSink?): String?
+    external override fun nativeVoiceSampleRate(): Int
+    external override fun nativeVoiceContextUse(): IntArray?
+    external override fun nativeVoiceClose()
+    external override fun nativeLiveAsrSupported(): Boolean
+    external override fun nativeLiveAsrStart(): Int
+    external override fun nativeLiveAsrPush(pcm: FloatArray, sink: LlamaCppTextSink?): Int
+    external override fun nativeLiveAsrFinish(sink: LlamaCppTextSink?): Int
+    external override fun nativeLiveAsrCancel()
 }
 
 /**
@@ -179,7 +283,15 @@ private enum class LlamaHarmonyState { BEFORE_HEADER, IN_ANALYSIS, IN_TRANSITION
 private enum class LlamaMuseState { BEFORE_HEADER, IN_REASONING, IN_TRANSITION, IN_FINAL }
 private enum class LlamaGemma4State { BEFORE_CHANNEL, IN_THOUGHT, IN_ANSWER }
 
+/** Where an LFM3 speech projector (vision encoder, audio encoder, voice decoder) runs: Live Camera's Audio Backend. */
+enum class SpeechProjectorBackend { CPU, GPU, NPU }
+
 class LlamaCppInferenceService(private val context: Context) : InferenceService {
+    /** The speech projector's device for the next load only (Live Camera sets it); every other load keeps the CPU. */
+    @Volatile var nextSpeechProjectorBackend: SpeechProjectorBackend = SpeechProjectorBackend.CPU
+    /** The Audio Backend the loaded speech model was loaded with; null when none is loaded. */
+    @Volatile var loadedSpeechProjectorBackend: SpeechProjectorBackend? = null
+        private set
     companion object {
         private const val TAG = "LlamaCppFallback"
         private const val DEFAULT_MAX_TOKENS = 1024
@@ -210,7 +322,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
 
     private var nativeInitialized = false
     private var runtime: LlamaCppRuntime = LlamaCppNative
-    private var loadedBackend: LlmInference.Backend? = null
+    private var loadedBackend: LlmBackend? = null
     private var loadedDeviceId: String? = null
     private var loadedRuntimeName: String? = null
     private var overrideGpuLayers: Int? = null
@@ -257,17 +369,19 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
 
     override suspend fun loadModel(
         model: LLMModel,
-        preferredBackend: LlmInference.Backend?,
+        preferredBackend: LlmBackend?,
         deviceId: String?,
     ): Boolean = loadModel(model, preferredBackend, false, false, deviceId)
 
     override suspend fun loadModel(
         model: LLMModel,
-        preferredBackend: LlmInference.Backend?,
+        preferredBackend: LlmBackend?,
         disableVision: Boolean,
         disableAudio: Boolean,
         deviceId: String?,
     ): Boolean = withContext(dispatcher) {
+        val projectorChoice = nextSpeechProjectorBackend
+        nextSpeechProjectorBackend = SpeechProjectorBackend.CPU
         try {
             val useVulkan = ThemePreferences(context).ggufUseVulkan.first()
             // Inkling 2 has no NPU path: its prompt graph on the Hexagon NPU outgrows a 12 GB phone, and with that cut
@@ -275,7 +389,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             val wantsNpu = !deviceId.isNullOrBlank() && !model.isInkling2() &&
                 (deviceId.startsWith("dev", true) || deviceId.startsWith("htp", true))
             val accelerator = when {
-                preferredBackend != LlmInference.Backend.GPU -> null
+                preferredBackend != LlmBackend.GPU -> null
                 !wantsNpu && useVulkan -> "Vulkan0"
                 // No GPU runtime: the OpenCL build is for Snapdragon, Vulkan needs a 1.2 driver and hangs on the
                 // PowerVR GPUs of Tensor G5 and later.
@@ -290,9 +404,11 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                 else -> "GPUOpenCL"
             }
             if (nativeInitialized) runtime.nativeUnload()
+            CrashNotice.setGgufLayersOnAccelerator(context, false)
             currentModel = null
             loadedBackend = null
             loadedDeviceId = null
+            loadedSpeechProjectorBackend = null
             loadedRuntimeName = null
 
             val modelFile = resolveModelFile(model)
@@ -308,7 +424,9 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                 .coerceIn(512, modelContextLimit.coerceAtLeast(512))
             val threads = (Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 8)
             val modelDir = modelFile.parentFile ?: File(context.filesDir, "models")
-            val mmprojFile = if (model.supportsVision && !disableVision) {
+            // An LFM3 speech model needs its projector to hear and speak (audio encoder, speech decoder).
+            val wantsSpeech = model.isLfm3Speech() && !disableAudio
+            val mmprojFile = if ((model.supportsVision && !disableVision) || wantsSpeech) {
                 findMmprojFile(modelDir, modelFile, model)
             } else {
                 null
@@ -318,7 +436,34 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             }
             // MoE models stream their experts from storage unless the user turned it off for this model.
             val flashStreaming = GgufLayerLimits.isMoe(context, model) &&
-                (ModelPreferences(context).getModelConfig(model.name)?.flashStreaming ?: true)
+                (ModelPreferences.active(context).getModelConfig(model.name)?.flashStreaming ?: true)
+            // The speech projector's own device (Live Camera's Audio Backend). It must be in the runtime the text model
+            // loads in: the GPU is the text model's GPU runtime (Vulkan, else OpenCL on Snapdragon), the NPU is HTP0.
+            val snapdragonRuntime = DeviceInfo.isSnapdragon() && LlamaCppNative.nativeHasIlrcpc()
+            val projectorAccelerator: String? = if (!wantsSpeech || mmprojFile == null || flashStreaming) null else when (projectorChoice) {
+                SpeechProjectorBackend.CPU -> null
+                SpeechProjectorBackend.NPU -> when {
+                    accelerator == "Vulkan0" -> {
+                        Log.w(TAG, "Audio on the NPU needs the Snapdragon runtime; the model is on Vulkan, so audio runs on the CPU")
+                        null
+                    }
+                    snapdragonRuntime -> "HTP0"
+                    else -> null
+                }
+                SpeechProjectorBackend.GPU -> when (accelerator) {
+                    "Vulkan0" -> "Vulkan0"
+                    "HTP0", "GPUOpenCL" -> "GPUOpenCL"
+                    // The text model on the CPU: the GPU runtime the GPU backend would use.
+                    else -> when {
+                        snapdragonRuntime && !useVulkan -> "GPUOpenCL"
+                        useVulkan || !DeviceInfo.isLlamaCppVulkanBlocked() -> "Vulkan0"
+                        else -> null
+                    }
+                }
+            }
+            // The runtime of the accelerated attempt: the text model's accelerator, or the projector's when the text
+            // model is on the CPU.
+            val runtimeAccelerator = accelerator ?: projectorAccelerator
             // Retry only accelerator load failures, using the same model and settings on CPU.
             val attempts: List<String?> = when {
                 // GPU or NPU selected: the prompt on it, decode on the CPU (no layers setting), retried with CPU
@@ -327,8 +472,8 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                 flashStreaming && accelerator == "HTP0" -> listOf(FLASH_STREAMING_NPU, FLASH_STREAMING)
                 flashStreaming && accelerator == "Vulkan0" -> listOf(FLASH_STREAMING_VULKAN, FLASH_STREAMING)
                 flashStreaming -> listOf(FLASH_STREAMING)
-                accelerator == null -> listOf(null)
-                else -> listOf(accelerator, null)
+                runtimeAccelerator == null -> listOf(null)
+                else -> listOf(runtimeAccelerator, null)
             }
             for (attemptAccelerator in attempts) {
                 currentCoroutineContext().ensureActive()
@@ -340,6 +485,8 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                     else -> attemptAccelerator
                 }
                 val onCpu = attemptAccelerator == null || attemptAccelerator == FLASH_STREAMING
+                // The text model on the CPU: the CPU runtime, or an accelerator runtime opened for the projector only.
+                val llmOnCpu = onCpu || accelerator == null
                 var attemptInitialized = false
                 try {
                     runtime = when (attemptAccelerator) {
@@ -365,35 +512,53 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                     }
                     nativeInitialized = true
                     attemptInitialized = true
+                    val projectorDevice = if (onCpu) null else projectorAccelerator
+                    // A normal NPU load of a model (with projector) over the NPU budget puts at most the layers that fit the NPU's
+                    // budget there, whatever the saved count (flash streaming loads no layers).
+                    val requestedLayers = overrideGpuLayers ?: 999
+                    val gpuLayers = if (attemptAccelerator == "HTP0") {
+                        val total = GgufLayerLimits.forModel(context, model)
+                        if (total == null) requestedLayers
+                        else minOf(requestedLayers, GgufLayerLimits.npuLayerCap(total, modelFile.length(), mmprojFile?.length() ?: 0L))
+                    } else requestedLayers
                     Log.i(
                         TAG,
                         "Loading '${model.name}' with llama.cpp $attemptName: context=$contextSize " +
-                            "threads=$threads layers=${if (onCpu) 0 else overrideGpuLayers ?: 999} " +
-                            "mmproj=${mmprojFile?.name ?: "none"}",
+                            "threads=$threads layers=${if (llmOnCpu) 0 else gpuLayers} " +
+                            "mmproj=${mmprojFile?.name ?: "none"}" +
+                            if (wantsSpeech) " audio=${projectorDevice ?: "CPU"}" else "",
                     )
+                    runtime.nativeSetSpeechProjectorDevice(projectorDevice)
                     val result = runtime.nativeLoadModel(
                         modelFile.absolutePath,
                         mmprojFile?.absolutePath,
                         contextSize,
                         threads,
                         when {
-                            onCpu -> null
+                            llmOnCpu -> null
                             else -> flashStreamingDevice(attemptAccelerator) ?: attemptAccelerator
                         },
                         // Flash streaming: 0 layers, the prompt on the accelerator and decode on the CPU.
-                        if (onCpu || flashStreamingDevice(attemptAccelerator) != null) 0 else overrideGpuLayers ?: 999,
+                        if (llmOnCpu || flashStreamingDevice(attemptAccelerator) != null) 0 else gpuLayers,
                         flashAttention,
                     )
                     check(result == 0) { "llama.cpp model load failed on $attemptName with code $result" }
 
                     currentModel = model
                     loadedEpoch = runtime.nativeModelEpoch()
-                    loadedBackend = if (onCpu) LlmInference.Backend.CPU else LlmInference.Backend.GPU
-                    loadedDeviceId = if (onCpu) null else deviceId
+                    loadedBackend = if (llmOnCpu) LlmBackend.CPU else LlmBackend.GPU
+                    loadedDeviceId = if (llmOnCpu) null else deviceId
+                    loadedSpeechProjectorBackend = if (wantsSpeech) projectorChoice else null
                     loadedRuntimeName = attemptName
+                    // Layers on the GPU or NPU: if the app dies now, the crash hint suggests fewer GPU Layers.
+                    CrashNotice.setGgufLayersOnAccelerator(
+                        context,
+                        !llmOnCpu && flashStreamingDevice(attemptAccelerator) == null && (overrideGpuLayers ?: 999) > 0,
+                    )
                     chatSessions.clear()
                     visionDisabled = disableVision || !model.supportsVision || !runtime.nativeSupportsVision()
-                    audioDisabled = true
+                    // Only an LFM3 speech model with its projector hears audio (through a voice session).
+                    audioDisabled = !(wantsSpeech && runtime.nativeSupportsSpeech())
                     lastDecodeSpeed = null
                     lastGeneratedTokens = null
                     Log.i(TAG, "Loaded '${model.name}' using llama.cpp $attemptName")
@@ -425,6 +590,7 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
             currentModel = null
             loadedBackend = null
             loadedDeviceId = null
+            loadedSpeechProjectorBackend = null
             loadedRuntimeName = null
             false
         }
@@ -449,9 +615,11 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     private fun unloadOnDispatcher() {
         // Never free a model another service loaded into the shared native slot.
         if (ownsNativeModel()) runtime.nativeUnload()
+        CrashNotice.setGgufLayersOnAccelerator(context, false)
         currentModel = null
         loadedBackend = null
         loadedDeviceId = null
+        loadedSpeechProjectorBackend = null
         loadedRuntimeName = null
         lastDecodeSpeed = null
         lastGeneratedTokens = null
@@ -476,7 +644,8 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         webSearchEnabled: Boolean,
         imagePaths: List<String>,
     ): Flow<String> {
-        if (audioData != null) {
+        // LFM3 Audio / Omni hear audio through their projector (audio encoder); other GGUF models take text and images.
+        if (audioData != null && (!model.isLfm3Speech() || audioDisabled)) {
             return flow {
                 throw UnsupportedOperationException(
                     "The llama.cpp CPU fallback does not currently support audio input",
@@ -516,6 +685,14 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                     )
                     file.outputStream().use { scaled.compress(Bitmap.CompressFormat.JPEG, 70, it) }
                     if (scaled !== bitmap) scaled.recycle()
+                    generatedFiles += file
+                    allImagePaths += file.absolutePath
+                }
+                if (audioData != null) {
+                    // The recording goes in after the images, as LFM3 Omni's "spoken question about an image"; mtmd
+                    // reads the WAV file and resamples it to the encoder's 16 kHz.
+                    val file = File(context.cacheDir, "llamacpp_audio_${System.currentTimeMillis()}.wav")
+                    file.writeBytes(audioData)
                     generatedFiles += file
                     allImagePaths += file.absolutePath
                 }
@@ -586,9 +763,10 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         } else {
             sessionPrompt
         }
-        val thinkingEnabled = overrideEnableThinking ?: true
+        // LFM3 Omni is a non-reasoning model: its template always opens the answer with an empty think block.
+        val thinkingEnabled = if (model.isLfm3Omni()) false else overrideEnableThinking ?: true
         com.llmhub.llmhub.data.ThinkingLevels.forModel(model)?.let { levels ->
-            thinkingEffort = levels.resolve(ModelPreferences(context).getModelConfig(model.name)?.thinkingEffort)
+            thinkingEffort = levels.resolve(ModelPreferences.active(context).getModelConfig(model.name)?.thinkingEffort)
         }
         val formattedPrompt = formatPromptLikeGeniex(promptWithMedia, model, thinkingEnabled)
         resetTextOutputBehavior(model, thinkingEnabled)
@@ -675,11 +853,10 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
 
     // Null once another service replaced the native model, so callers load theirs again.
     override fun getCurrentlyLoadedModel(): LLMModel? = currentModel?.takeIf { ownsNativeModel() }
-    override fun getCurrentlyLoadedBackend(): LlmInference.Backend? = loadedBackend
+    override fun getCurrentlyLoadedBackend(): LlmBackend? = loadedBackend
     fun getCurrentlyLoadedDeviceId(): String? = loadedDeviceId
     internal fun isFlashStreamingLoaded(): Boolean =
         currentModel != null && (runtime === LlamaCppStreamNative || runtime === LlamaCppStreamSnapdragonNative)
-    internal fun isFlashStreamingNpuLoaded(): Boolean = currentModel != null && loadedRuntimeName == "NPU flash streaming"
     /** The loaded runtime's name, e.g. "OpenCL flash streaming"; null when nothing is loaded. */
     internal fun activeRuntimeName(): String? = if (currentModel != null) loadedRuntimeName else null
     override fun getMemoryWarningForImages(images: List<Bitmap>): String? = null
@@ -706,9 +883,9 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     }
     override fun isVisionCurrentlyDisabled(): Boolean = visionDisabled
     override fun isAudioCurrentlyDisabled(): Boolean = audioDisabled
-    override fun isGpuBackendEnabled(): Boolean = loadedBackend == LlmInference.Backend.GPU
+    override fun isGpuBackendEnabled(): Boolean = loadedBackend == LlmBackend.GPU
     override fun isNpuBackendEnabled(): Boolean =
-        loadedBackend == LlmInference.Backend.GPU && !loadedDeviceId.isNullOrBlank()
+        loadedBackend == LlmBackend.GPU && !loadedDeviceId.isNullOrBlank()
     override fun getLastDecodeSpeedTokPerSec(): Double? = lastDecodeSpeed
 
     override fun getLastGeneratedTokenCount(): Int? = lastGeneratedTokens
@@ -1654,69 +1831,24 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
     }
 
     /** Match the same local mmproj/projector discovery rules used by the GenieX backend. */
-    private fun findMmprojFile(modelDir: File, modelFile: File, model: LLMModel): File? {
-        val modelsDir = File(context.filesDir, "models")
+    private fun findMmprojFile(modelDir: File, modelFile: File, model: LLMModel): File? =
+        findGgufProjectorFile(context, modelDir, modelFile, model)
 
-        model.additionalFiles.forEach { urlOrPath ->
-            val fileName = urlOrPath.substringAfterLast("/").substringBefore("?").substringBefore("#")
-            listOf(
-                File(modelDir, fileName),
-                File(modelsDir, fileName),
-                File(modelDir, urlOrPath),
-                File(modelsDir, urlOrPath),
-            ).firstOrNull { it.isFile }?.let { return it }
+    /**
+     * A spoken conversation on the loaded LFM3 speech model ([com.llmhub.llmhub.data.isLfm3Speech]), with its
+     * projector; null when another model is loaded or the projector can't speak. Its native calls run on this
+     * service's thread, like generation.
+     */
+    suspend fun openVoiceSession(systemPrompt: String): LlamaCppVoiceSession? = withContext(dispatcher) {
+        val model = currentModel ?: return@withContext null
+        if (!ownsNativeModel() || !model.isLfm3Speech() || !runtime.nativeSupportsSpeech()) return@withContext null
+        val result = runtime.nativeVoiceOpen(systemPrompt, model.isLfm3Omni())
+        if (result != LlamaCppVoiceSession.OK) {
+            Log.e(TAG, "Voice session did not open for '${model.name}': $result")
+            runtime.nativeVoiceClose()
+            return@withContext null
         }
-
-        val searchDirs = buildList {
-            if (modelDir.isDirectory) add(modelDir)
-            if (modelDir.absolutePath != modelsDir.absolutePath && modelsDir.isDirectory) add(modelsDir)
-        }
-        val allProjectors = searchDirs.flatMap { directory ->
-            directory.listFiles { file ->
-                file.isFile && file.extension.equals("gguf", true) &&
-                    (file.name.contains("mmproj", true) || file.name.contains("projector", true)) &&
-                    !model.isOtherCatalogModelsProjector(file.name)
-            }?.toList().orEmpty()
-        }.distinctBy { it.absolutePath }
-        if (allProjectors.isEmpty()) return null
-        if (allProjectors.size == 1) return allProjectors.first()
-
-        val variantRegex = Regex(
-            """(?:q\d(?:_[a-z0-9]+)?|bf16|f16|f32)""",
-            RegexOption.IGNORE_CASE,
-        )
-        fun normalizedVariant(name: String): String? {
-            return when (val value = variantRegex.find(name)?.value?.lowercase()) {
-                "f16", "bf16" -> "bf16"
-                else -> value
-            }
-        }
-        fun cleanName(name: String): String = name.lowercase()
-            .replace("mmproj", "")
-            .replace("projector", "")
-            .replace("vision", "")
-            .replace(
-                Regex("""[-_](?:q\d(?:_[a-z0-9]+)?|bf16|f16|f32|ud-[a-z0-9_]+|instruct|it|preview)"""),
-                "",
-            )
-            .replace(Regex("""[^a-z0-9]"""), "")
-
-        val modelCore = cleanName(modelFile.nameWithoutExtension)
-        val namedCandidates = allProjectors.filter { candidate ->
-            val candidateCore = cleanName(candidate.nameWithoutExtension)
-            candidateCore.isNotEmpty() && modelCore.isNotEmpty() &&
-                (modelCore.contains(candidateCore) || candidateCore.contains(modelCore))
-        }.ifEmpty { allProjectors }
-
-        val modelVariant = normalizedVariant(modelFile.nameWithoutExtension)
-        if (modelVariant != null) {
-            namedCandidates.firstOrNull {
-                normalizedVariant(it.nameWithoutExtension) == modelVariant
-            }?.let { return it }
-        }
-        return namedCandidates.firstOrNull {
-            it.name.contains("bf16", true) || it.name.contains("f16", true)
-        } ?: namedCandidates.first()
+        LlamaCppVoiceSession(runtime, dispatcher, systemPrompt, runtime.nativeModelEpoch())
     }
 
     private fun resolveModelFile(model: LLMModel): File {
@@ -1735,12 +1867,16 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         val modelDirectoryName = model.name
             .replace(" ", "_")
             .replace(Regex("[^a-zA-Z0-9_.-]"), "")
-        val modelDir = File(modelsDir, modelDirectoryName).takeIf { it.isDirectory } ?: modelsDir
+        val ownDir = File(modelsDir, modelDirectoryName).takeIf { it.isDirectory }
+        val modelDir = ownDir ?: modelsDir
         val expected = File(modelDir, model.localFileName())
         if (expected.isFile) return expected
         val rootExpected = File(modelsDir, model.localFileName())
         if (rootExpected.isFile) return rootExpected
-        return modelDir.listFiles { file ->
+        // Another GGUF is taken only from the model's own folder. The shared models folder holds other models' files:
+        // picking its first GGUF loaded a different model under a deleted model's name.
+        if (ownDir == null) return expected
+        return ownDir.listFiles { file ->
             file.isFile && file.extension.equals("gguf", true) &&
                 !file.name.contains("mmproj", true) &&
                 !file.name.contains("projector", true)
@@ -1755,13 +1891,15 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
 internal object LlamaHtpLibraries {
     @Synchronized
     fun prepare(context: android.content.Context): String {
-        val directory = File(context.filesDir, "llama_htp_b12631")
+        val directory = File(context.filesDir, "llama_htp_b12973")
         // Skels staged for an older llama.cpp release are unused after an upgrade.
         context.filesDir.listFiles { file -> file.isDirectory && file.name.startsWith("llama_htp_") && file != directory }
             ?.forEach { it.deleteRecursively() }
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create Hexagon library directory" }
-        for (architecture in listOf("v73", "v75", "v79", "v81", "v85")) {
-            val name = "libggml-htp-$architecture.so"
+        // Play delivers only this chip's Hexagon version (hexagon_pack); APK builds carry every version.
+        val names = context.assets.list("llama_htp").orEmpty().filter { it.startsWith("libggml-htp-") && it.endsWith(".so") }
+        check(names.isNotEmpty()) { "No Hexagon HTP kernel for this chip in assets/llama_htp" }
+        for (name in names) {
             val target = File(directory, name)
             if (target.isFile && target.length() > 0L) continue
             val temporary = File(directory, "$name.tmp")
@@ -1772,4 +1910,70 @@ internal object LlamaHtpLibraries {
         }
         return directory.absolutePath
     }
+}
+
+/** The projector (mmproj) GGUF llama.cpp loads with [model], or null. */
+internal fun findGgufProjectorFile(context: Context, modelDir: File, modelFile: File, model: LLMModel): File? {
+    val modelsDir = File(context.filesDir, "models")
+
+    model.additionalFiles.forEach { urlOrPath ->
+        val fileName = urlOrPath.substringAfterLast("/").substringBefore("?").substringBefore("#")
+        listOf(
+            File(modelDir, fileName),
+            File(modelsDir, fileName),
+            File(modelDir, urlOrPath),
+            File(modelsDir, urlOrPath),
+        ).firstOrNull { it.isFile }?.let { return it }
+    }
+
+    val searchDirs = buildList {
+        if (modelDir.isDirectory) add(modelDir)
+        if (modelDir.absolutePath != modelsDir.absolutePath && modelsDir.isDirectory) add(modelsDir)
+    }
+    val allProjectors = searchDirs.flatMap { directory ->
+        directory.listFiles { file ->
+            file.isFile && file.extension.equals("gguf", true) &&
+                (file.name.contains("mmproj", true) || file.name.contains("projector", true)) &&
+                !model.isOtherCatalogModelsProjector(file.name)
+        }?.toList().orEmpty()
+    }.distinctBy { it.absolutePath }
+    if (allProjectors.isEmpty()) return null
+    if (allProjectors.size == 1) return allProjectors.first()
+
+    val variantRegex = Regex(
+        """(?:q\d(?:_[a-z0-9]+)?|bf16|f16|f32)""",
+        RegexOption.IGNORE_CASE,
+    )
+    fun normalizedVariant(name: String): String? {
+        return when (val value = variantRegex.find(name)?.value?.lowercase()) {
+            "f16", "bf16" -> "bf16"
+            else -> value
+        }
+    }
+    fun cleanName(name: String): String = name.lowercase()
+        .replace("mmproj", "")
+        .replace("projector", "")
+        .replace("vision", "")
+        .replace(
+            Regex("""[-_](?:q\d(?:_[a-z0-9]+)?|bf16|f16|f32|ud-[a-z0-9_]+|instruct|it|preview)"""),
+            "",
+        )
+        .replace(Regex("""[^a-z0-9]"""), "")
+
+    val modelCore = cleanName(modelFile.nameWithoutExtension)
+    val namedCandidates = allProjectors.filter { candidate ->
+        val candidateCore = cleanName(candidate.nameWithoutExtension)
+        candidateCore.isNotEmpty() && modelCore.isNotEmpty() &&
+            (modelCore.contains(candidateCore) || candidateCore.contains(modelCore))
+    }.ifEmpty { allProjectors }
+
+    val modelVariant = normalizedVariant(modelFile.nameWithoutExtension)
+    if (modelVariant != null) {
+        namedCandidates.firstOrNull {
+            normalizedVariant(it.nameWithoutExtension) == modelVariant
+        }?.let { return it }
+    }
+    return namedCandidates.firstOrNull {
+        it.name.contains("bf16", true) || it.name.contains("f16", true)
+    } ?: namedCandidates.first()
 }

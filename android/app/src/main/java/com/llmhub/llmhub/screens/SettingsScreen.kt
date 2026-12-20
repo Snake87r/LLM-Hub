@@ -55,7 +55,6 @@ import com.llmhub.llmhub.BuildConfig
 import com.llmhub.llmhub.data.LiteRtTtsModel
 import com.llmhub.llmhub.data.PocketTtsModel
 import com.llmhub.llmhub.data.SupertonicModel
-import com.llmhub.llmhub.data.hasCompleteDownloadedBundle
 import com.llmhub.llmhub.data.DeviceInfo
 import com.llmhub.llmhub.data.ModelData
 import com.llmhub.llmhub.data.ModelDownloader
@@ -75,6 +74,7 @@ fun SettingsScreen(
     onNavigateToAbout: () -> Unit,
     onNavigateToTerms: () -> Unit,
     onNavigateToPremium: () -> Unit = {},
+    onNavigateToStorage: () -> Unit = {},
     themeViewModel: ThemeViewModel = viewModel()
 ) {
     val uriHandler = LocalUriHandler.current
@@ -131,6 +131,34 @@ fun SettingsScreen(
                         title = stringResource(R.string.download_models),
                         subtitle = stringResource(R.string.browse_download_models),
                         onClick = onNavigateToModels
+                    )
+
+                    SettingsItem(
+                        icon = Icons.Default.Storage,
+                        title = stringResource(R.string.storage_title),
+                        subtitle = stringResource(R.string.storage_settings_subtitle),
+                        onClick = onNavigateToStorage
+                    )
+
+                    var isSyncingModels by remember { mutableStateOf(false) }
+                    var syncedModelCount by remember { mutableStateOf<Int?>(null) }
+                    SettingsItem(
+                        icon = Icons.Default.Sync,
+                        title = stringResource(R.string.sync_models_title),
+                        subtitle = when {
+                            isSyncingModels -> stringResource(R.string.sync_models_running)
+                            syncedModelCount != null -> stringResource(R.string.sync_models_result, syncedModelCount!!)
+                            else -> stringResource(R.string.sync_models_desc)
+                        },
+                        onClick = {
+                            if (!isSyncingModels) {
+                                isSyncingModels = true
+                                coroutineScope.launch {
+                                    syncedModelCount = com.llmhub.llmhub.data.ModelAvailabilityProvider.syncWithFiles(context)
+                                    isSyncingModels = false
+                                }
+                            }
+                        }
                     )
 
                     SettingsItem(
@@ -192,6 +220,9 @@ fun SettingsScreen(
 
                     // TTS Model Selection
                     TtsModelSelector(themeViewModel = themeViewModel)
+
+                    // Speech recognizer for AI Chat's mic
+                    DictationModelSelector(themeViewModel = themeViewModel)
 
                     // TTS Voice Selection
                     TtsVoiceSelector(themeViewModel = themeViewModel)
@@ -995,6 +1026,17 @@ fun SettingsScreen(
             }
 
             item {
+                SettingsSection(title = stringResource(R.string.premium_title)) {
+                    SettingsItem(
+                        icon = Icons.Filled.WorkspacePremium,
+                        title = stringResource(if (isPremium) R.string.premium_benefits_title else R.string.premium_go_premium),
+                        subtitle = stringResource(if (isPremium) R.string.premium_benefits_subtitle else R.string.premium_tap_to_unlock),
+                        onClick = onNavigateToPremium
+                    )
+                }
+            }
+
+            item {
                 SettingsSection(title = stringResource(R.string.source_code_section)) {
                     SettingsItem(
                         icon = Icons.Outlined.Code,
@@ -1388,14 +1430,14 @@ private fun EmbeddingModelSelector(themeViewModel: ThemeViewModel) {
     }
 
     // Get downloaded embedding models only
-    val downloadedEmbeddingModels = remember(context) {
+    // From the saved download record (no file checks on the main thread); built once if missing.
+    val recordedNames by produceState(initialValue = remember { com.llmhub.llmhub.data.DownloadedModelsRecord.names(context) }) {
+        if (value == null) value = com.llmhub.llmhub.data.ModelAvailabilityProvider.downloadedNames(context)
+    }
+    val downloadedEmbeddingModels = remember(recordedNames) {
+        val names = recordedNames.orEmpty()
         com.llmhub.llmhub.data.ModelData.models
-            .filter { it.category == "embedding" }
-            .filter { model ->
-                val modelsDir = File(context.filesDir, "models")
-                val modelFile = File(modelsDir, model.localFileName())
-                model.hasCompleteDownloadedBundle(context)
-            }
+            .filter { it.category == "embedding" && it.name in names }
             .map { it.name }
     }
 
@@ -1665,24 +1707,85 @@ fun EditMemoryDialog(
     )
 }
 
+/**
+ * Which ML Kit recognizer AI Chat's mic uses, shown only when more than one is ready (basic and advanced): automatic
+ * (the best ready), advanced or basic. Read from what AI Models saved; nothing is asked of the system here.
+ */
+@Composable
+private fun DictationModelSelector(themeViewModel: ThemeViewModel) {
+    val context = LocalContext.current
+    val options = remember {
+        val ready = com.llmhub.llmhub.data.AsrModels.mlKitReadyNames(context)
+        listOf(com.llmhub.llmhub.data.AsrModels.MLKIT_ADVANCED_NAME, com.llmhub.llmhub.data.AsrModels.MLKIT_BASIC_NAME)
+            .filter { it in ready }
+    }
+    if (options.size < 2) return
+    val selected by themeViewModel.dictationModel.collectAsState()
+    var showDialog by remember { mutableStateOf(false) }
+    val automatic = stringResource(R.string.dictation_model_automatic)
+    val choices = listOf<String?>(null) + options
+
+    SettingsItem(
+        icon = Icons.Default.Mic,
+        title = stringResource(R.string.dictation_model_setting),
+        subtitle = selected ?: automatic,
+        onClick = { showDialog = true }
+    )
+
+    if (showDialog) {
+        AlertDialog(
+            onDismissRequest = { showDialog = false },
+            title = { Text(stringResource(R.string.dictation_model_setting)) },
+            text = {
+                LazyColumn {
+                    items(choices.size) { index ->
+                        val option = choices[index]
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    themeViewModel.setDictationModel(option)
+                                    showDialog = false
+                                }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = selected == option,
+                                onClick = {
+                                    themeViewModel.setDictationModel(option)
+                                    showDialog = false
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(text = option ?: automatic, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
 @Composable
 private fun TtsModelSelector(themeViewModel: ThemeViewModel) {
     val selectedTtsModel by themeViewModel.selectedTtsModel.collectAsState()
     var showTtsModelDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
-    // Get downloaded TTS models
-    val downloadedTtsModels = remember(context) {
+    // Downloaded TTS models, from the saved download record (no file checks on the main thread).
+    val recordedNames by produceState(initialValue = remember { com.llmhub.llmhub.data.DownloadedModelsRecord.names(context) }) {
+        if (value == null) value = com.llmhub.llmhub.data.ModelAvailabilityProvider.downloadedNames(context)
+    }
+    val downloadedTtsModels = remember(recordedNames) {
+        val names = recordedNames.orEmpty()
         com.llmhub.llmhub.data.ModelData.models
-            .filter { it.category == "tts" }
-            .filter { model ->
-                val modelsDir = File(context.filesDir, "models")
-                val modelDirName = model.name.replace(" ", "_").replace(Regex("[^a-zA-Z0-9_.-]"), "")
-                val modelFile = File(File(modelsDir, modelDirName), model.localFileName())
-                // The LiteRT-LM bundles are single files stored beside the other .litertlm models.
-                if (LiteRtTtsModel.isModel(model.name)) LiteRtTtsModel.isComplete(context, model.name)
-                else modelFile.exists() && modelFile.length() > 0
-            }
+            .filter { it.category == "tts" && it.name in names }
             .map { it.name }
     }
 
@@ -1766,8 +1869,8 @@ private fun TtsModelSelector(themeViewModel: ThemeViewModel) {
 @Composable
 private fun TtsDeviceSelector(themeViewModel: ThemeViewModel) {
     val selectedTtsModel by themeViewModel.selectedTtsModel.collectAsState()
-    if (selectedTtsModel == null || SupertonicModel.isModel(selectedTtsModel) || selectedTtsModel == PocketTtsModel.NAME) return
-    if (LiteRtTtsModel.isModel(selectedTtsModel) && !LiteRtTtsModel.supportsGpu(selectedTtsModel)) return
+    // Only the LiteRT Kokoro bundle can run on the GPU; ONNX Kokoro, Supertonic and PocketTTS run on the CPU.
+    if (!LiteRtTtsModel.isModel(selectedTtsModel) || !LiteRtTtsModel.supportsGpu(selectedTtsModel)) return
 
     val selectedTtsDevice by themeViewModel.selectedTtsDevice.collectAsState()
     var showTtsDeviceDialog by remember { mutableStateOf(false) }

@@ -3,12 +3,14 @@ package com.llmhub.llmhub.agent
 import android.app.Application
 import android.content.Context
 import android.util.Log
+import com.llmhub.llmhub.data.defaultLlmBackend
+import com.llmhub.llmhub.data.isLiteRtLmGemma4_12B
 import com.llmhub.llmhub.utils.AudioConversionUtils
 import com.llmhub.llmhub.ui.components.TtsService
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.llmhub.llmhub.R
-import com.google.mediapipe.tasks.genai.llminference.LlmInference
+import com.llmhub.llmhub.inference.LlmBackend
 import com.llmhub.llmhub.data.LLMModel
 import com.llmhub.llmhub.data.featureThinking
 import com.llmhub.llmhub.data.isInkling2
@@ -73,6 +75,12 @@ enum class VoiceMode {
 
 /** Agent context window when the user never set one; services cap it at the model's own limit. */
 internal const val AGENT_DEFAULT_CONTEXT_WINDOW = 4096
+
+/** The Agent's context window is saved per model: one model's setting never applies to another. */
+internal fun agentMaxTokensKey(modelName: String?) = "selected_max_tokens_${modelName.orEmpty()}"
+
+internal fun agentMaxTokens(prefs: android.content.SharedPreferences, modelName: String?): Int =
+    prefs.getInt(agentMaxTokensKey(modelName), AGENT_DEFAULT_CONTEXT_WINDOW)
 
 class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -196,10 +204,6 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setVoiceMode(mode: VoiceMode) {
-        _voiceMode.value = mode
-    }
-
     fun setGemmaAudioEnabled(enabled: Boolean) {
         _isGemmaAudioEnabled.value = enabled
         _voiceMode.value = if (enabled) VoiceMode.GEMMA_AUDIO else VoiceMode.SYSTEM_STT
@@ -225,38 +229,37 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Loads [model] for the Agent. Returns false, and sets [modelLoadError], when every backend fails. */
-    suspend fun loadModelSuspend(model: LLMModel, preferredBackend: LlmInference.Backend? = null, deviceId: String? = null): Boolean {
+    suspend fun loadModelSuspend(model: LLMModel, preferredBackend: LlmBackend? = null, deviceId: String? = null): Boolean {
         _loadingModelName.value = model.name
         try {
-            val maxTokens = agentPrefs.getInt("selected_max_tokens", AGENT_DEFAULT_CONTEXT_WINDOW)
+            val maxTokens = agentMaxTokens(agentPrefs, model.name)
             val enableThinking = agentPrefs.featureThinking(model, "agent_enable_thinking", true)
+            // Exactly what the model settings sheet shows for this model: its saved settings (the per-model store the sheet
+            // reads and writes), otherwise the sheet's defaults (CPU for .litertlm and GGUF, GPU for Gemma-4 12B).
+            val saved = com.llmhub.llmhub.data.ModelPreferences(getApplication(), com.llmhub.llmhub.data.ConfigScope.AGENT).getModelConfig(model.name)
+            val savedBackend = saved?.backend?.let { runCatching { LlmBackend.valueOf(it) }.getOrNull() }
             inferenceService.setGenerationParameters(
                 maxTokens = maxTokens,
                 topK = null,
                 topP = null,
                 temperature = null,
-                nGpuLayers = agentPrefs.getInt("selected_gpu_layers", 999),
+                nGpuLayers = saved?.nGpuLayers ?: 999,
                 enableThinking = enableThinking,
                 contextWindow = maxTokens,
             )
-            val savedBackend = when (agentPrefs.getString("selected_backend", null)) {
-                "GPU" -> LlmInference.Backend.GPU
-                "CPU" -> LlmInference.Backend.CPU
-                else -> null
+            val finalBackend = when {
+                model.isLiteRtLmGemma4_12B() -> LlmBackend.GPU
+                preferredBackend != null -> preferredBackend
+                savedBackend != null -> savedBackend
+                else -> model.defaultLlmBackend()
             }
-            // No NPU default when flash streaming could not read the prompt with this model's experts on it.
-            val defaultNpu = model.modelFormat == "gguf" && DeviceInfo.isLlamaCppHexagonSupported() && !model.isInkling2() &&
-                !kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    com.llmhub.llmhub.data.GgufLayerLimits.npuHiddenForFlashStreaming(getApplication(), model)
-                }
-            val finalBackend = preferredBackend ?: savedBackend ?: if (defaultNpu) LlmInference.Backend.GPU else null
             val finalDeviceId = when {
-                finalBackend != LlmInference.Backend.GPU -> null
+                finalBackend != LlmBackend.GPU -> null
                 preferredBackend != null -> deviceId
-                savedBackend != null -> agentPrefs.getString("selected_npu_device_id", null)
-                defaultNpu -> "dev0"
+                saved?.backend == "GPU" && saved.deviceId == "dev0" -> "dev0"
                 else -> null
             }
+            com.llmhub.llmhub.data.ModelPreferences.activeScope = com.llmhub.llmhub.data.ConfigScope.AGENT
             inferenceService.loadModel(
                 model = model,
                 preferredBackend = finalBackend,
@@ -283,7 +286,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
         _modelLoadError.value = null
     }
 
-    fun loadModel(model: LLMModel, preferredBackend: LlmInference.Backend? = null, deviceId: String? = null) {
+    fun loadModel(model: LLMModel, preferredBackend: LlmBackend? = null, deviceId: String? = null) {
         viewModelScope.launch {
             loadModelSuspend(model, preferredBackend = preferredBackend, deviceId = deviceId)
         }
@@ -308,13 +311,6 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun initTts(context: Context) {
-        if (tts == null) {
-            tts = TtsService(context.applicationContext)
-            isTtsReady = true
-        }
-    }
-
     fun speak(text: String) {
         if (isTtsReady) {
             tts?.speak(text)
@@ -329,16 +325,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
         _isGenerating.value = false
     }
 
-    fun stopTts() {
-        tts?.stop()
-    }
-
     fun confirmAction() {
         _pendingConfirmation.value?.second?.invoke()
-        _pendingConfirmation.value = null
-    }
-
-    fun cancelAction() {
         _pendingConfirmation.value = null
     }
 
@@ -357,7 +345,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                     val agentPrefs = getApplication<Application>().getSharedPreferences("agent_prefs", Context.MODE_PRIVATE)
                     val savedName = agentPrefs.getString("selected_model_name", "") ?: ""
                     val availableModels = ModelAvailabilityProvider.loadAvailableModels(getApplication())
-                        .filter { it.modelFormat == "litertlm" || it.modelFormat == "gguf" }
+                        .filter { it.modelFormat == "litertlm" || it.modelFormat == "gguf" || (com.llmhub.llmhub.data.GeminiNano.isGeminiNano(it) &&
+                            com.llmhub.llmhub.data.GeminiNano.supportsFunctionCalling(getApplication())) }
                     val modelToLoad = availableModels.find { it.name == savedName } ?: availableModels.firstOrNull()
                     if (modelToLoad != null && !loadModelSuspend(modelToLoad)) return@launch
                 }
@@ -395,7 +384,8 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                     val agentPrefs = getApplication<Application>().getSharedPreferences("agent_prefs", Context.MODE_PRIVATE)
                     val savedName = agentPrefs.getString("selected_model_name", "") ?: ""
                     val availableModels = ModelAvailabilityProvider.loadAvailableModels(getApplication())
-                        .filter { it.modelFormat == "litertlm" || it.modelFormat == "gguf" }
+                        .filter { it.modelFormat == "litertlm" || it.modelFormat == "gguf" || (com.llmhub.llmhub.data.GeminiNano.isGeminiNano(it) &&
+                            com.llmhub.llmhub.data.GeminiNano.supportsFunctionCalling(getApplication())) }
                     val modelToLoad = availableModels.find { it.name == savedName } ?: availableModels.firstOrNull()
                     if (modelToLoad != null) {
                         if (!loadModelSuspend(modelToLoad)) return@launch
@@ -469,10 +459,12 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun processPromptWithTools(prompt: String, audioBytes: ByteArray? = null) {
         (inferenceService as? UnifiedInferenceService)?.setAgentToolsEnabled(false)
+        // Gemini Nano gets the tools as function declarations below; nothing else (web search, other models) uses them.
+        (inferenceService as? UnifiedInferenceService)?.setGeminiNanoTools(null)
         val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
         val agentPrefs = getApplication<Application>().getSharedPreferences("agent_prefs", Context.MODE_PRIVATE)
         val enableThinking = agentPrefs.featureThinking(inferenceService.getCurrentlyLoadedModel(), "agent_enable_thinking", true)
-        val maxTokens = agentPrefs.getInt("selected_max_tokens", AGENT_DEFAULT_CONTEXT_WINDOW)
+        val maxTokens = agentMaxTokens(agentPrefs, inferenceService.getCurrentlyLoadedModel()?.name)
         setGenerationParameters(maxTokens = maxTokens, enableThinking = enableThinking, contextWindow = maxTokens)
 
         if (_isWebSearchEnabled.value) {
@@ -507,7 +499,26 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                 if (it.isBlank()) "" else "\nRemote MCP Tools (arguments MUST be one valid JSON object):\n$it"
             }
 
-            val systemPrompt = """
+            // Gemini Nano calls tools through its own function calling: the tools go to it as declarations, so its
+            // prompt only says when to use them.
+            // Only a Gemini Nano with function calling is offered in the Agent (older versions may lack it).
+            val geminiNano = com.llmhub.llmhub.data.GeminiNano.isGeminiNano(loadedModel) &&
+                com.llmhub.llmhub.data.GeminiNano.supportsFunctionCalling(getApplication())
+            if (geminiNano) {
+                (inferenceService as? UnifiedInferenceService)?.setGeminiNanoTools(GeminiNanoAgentTools.declarations(_mcpTools.value))
+            }
+            val geminiNanoPrompt = """
+                You are an AI Agent on the user's phone with device tools. Today's date is $todayStr.
+                When the user asks for something a tool can do, call that tool instead of answering in text.
+                - Places, businesses, addresses or directions: call show_map.
+                - Weather: call check_weather, with "my location" when no place is named.
+                - Math: call calculate_math. Hashes: call calculate_hash.
+                - Shell or terminal commands: call run_termux_command with a real, specific command.
+
+                User Request: $prompt
+            """.trimIndent()
+
+            val textToolPrompt = """
                 You are an AI Agent equipped with device tools. Today's date is $todayStr.
                 Available Tools:
                 - show_map(location: "query"): Search for and display any place, venue, business category, address, or points of interest near the user (e.g. "bar near me", "coffee", "gas station", "Eiffel Tower").
@@ -538,6 +549,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
 
                 User Request: $prompt
             """.trimIndent()
+            val systemPrompt = if (geminiNano) geminiNanoPrompt else textToolPrompt
 
             val aiMsgId = UUID.randomUUID().toString()
             addMessage(AgentMessage.Text(messageId = aiMsgId, sender = AgentMessage.Sender.AGENT, text = ""))
@@ -577,11 +589,7 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
                         _messages.value = _messages.value.filterNot { it.id == aiMsgId }
                         handleParsedToolCall(toolMatch, prompt)
                     } else {
-                        val cleanText = responseText
-                            .replace(Regex("""\[\s*(?:TOOL|calc|calculator|math)\s*:[^\]]*(?:\]|$)""", RegexOption.IGNORE_CASE), "")
-                            .replace(Regex("""(?:SHOW_MAP|SEND_SMS|ADD_CALENDAR_EVENT|CREATE_CALENDAR_EVENT|CHECK_WEATHER|GET_CURRENT_WEATHER|SET_ALARM|TOGGLE_FLASHLIGHT|CALCULATE_HASH|SEND_EMAIL|RUN_TERMUX_COMMAND|EXECUTE_TERMUX_COMMAND|CALCULATE_MATH|CALCULATE)\([^)]*\)""", RegexOption.IGNORE_CASE), "")
-                            .trim()
-                        updateAgentTextMessage(aiMsgId, cleanText)
+                        updateAgentTextMessage(aiMsgId, stripToolSyntaxFromAnswer(responseText))
                     }
                 }
             } catch (e: Exception) {
@@ -617,6 +625,25 @@ class AgentViewModel(application: Application) : AndroidViewModel(application) {
             return Pair(hour.coerceIn(0, 23), min.coerceIn(0, 59))
         }
         return Pair(8, 0)
+    }
+
+    /**
+     * Removes tool-call syntax ([TOOL: ...], show_map(...)) from the answer before it is shown. The model's thinking is
+     * left as written: it lists the tools in that syntax, and stripping it there left empty bullet points.
+     */
+    private fun stripToolSyntaxFromAnswer(text: String): String {
+        fun clean(part: String) = part
+            .replace(Regex("""\[\s*(?:TOOL|calc|calculator|math)\s*:[^\]]*(?:\]|$)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""(?:SHOW_MAP|SEND_SMS|ADD_CALENDAR_EVENT|CREATE_CALENDAR_EVENT|CHECK_WEATHER|GET_CURRENT_WEATHER|SET_ALARM|TOGGLE_FLASHLIGHT|CALCULATE_HASH|SEND_EMAIL|RUN_TERMUX_COMMAND|EXECUTE_TERMUX_COMMAND|CALCULATE_MATH|CALCULATE)\([^)]*\)""", RegexOption.IGNORE_CASE), "")
+        val end = listOf(LiteRtLmInferenceService.SENTINEL_ENDTHINK, "</think>")
+            .map { it to text.lastIndexOf(it) }.filter { it.second >= 0 }.maxByOrNull { it.second }
+        if (end == null) {
+            // Still thinking (an opening marker without its end): nothing is answer yet.
+            val thinking = text.contains(LiteRtLmInferenceService.SENTINEL_THINK) || text.contains("<think>")
+            return if (thinking) text else clean(text).trim()
+        }
+        val split = end.second + end.first.length
+        return text.substring(0, split) + clean(text.substring(split)).trimEnd()
     }
 
     private fun parseToolCall(text: String): ParsedTool? {

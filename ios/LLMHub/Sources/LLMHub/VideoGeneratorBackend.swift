@@ -2,7 +2,6 @@ import Foundation
 import CoreML
 import AVFoundation
 import MediaGenerationKit
-import ModelZoo
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -40,12 +39,19 @@ final class VideoGeneratorBackend: ObservableObject {
 
     private init() {}
 
-    func loadModel(url: URL, modelId: String) async throws {
+    func loadModel(modelId: String) async throws {
         isLoading = true
         defer { isLoading = false }
 
-        guard let model = ModelData.allModels().first(where: { $0.id == modelId }),
-              ModelData.isModelFullyAvailableLocally(model) else {
+        guard let model = ModelData.allModels().first(where: { $0.id == modelId }) else {
+            throw VideoError.modelNotDownloaded
+        }
+        let missing = ModelData.missingDrawThingsFiles(model)
+        guard missing.isEmpty else {
+            // Files went missing since the screen opened: correct the saved download record as well, so AI Models
+            // offers Resume for the missing files instead of showing the model as downloaded.
+            NSLog("[VideoGenerator] %@ is missing: %@", model.id, missing.joined(separator: ", "))
+            if model.source != "Custom" { ModelDownloadViewModel.shared.refreshStatus(for: model) }
             throw VideoError.modelNotDownloaded
         }
 
@@ -124,8 +130,8 @@ final class VideoGeneratorBackend: ObservableObject {
             rawImages.map { Self.normalizeToSRGB($0) }
         }.value
 
-        let tempDir = FileManager.default.temporaryDirectory
-        let outputURL = tempDir.appendingPathComponent(UUID().uuidString + ".mp4")
+        // Kept in Application Support/GeneratedVideos so the video can be replayed and exported from Settings > Storage.
+        let outputURL = GeneratedMediaStore.newVideoURL()
 
         try await compileVideo(from: uiImages, to: outputURL, fps: 10)
         return outputURL
@@ -152,7 +158,7 @@ final class VideoGeneratorBackend: ObservableObject {
     // MARK: - Video Compilation Helper
 
     private func drawThingsModelsDirectory() throws -> URL {
-        return ModelZoo.persistentModelsDirectory()
+        return ModelStorage.root
     }
 
     private func compileVideo(from images: [UIImage], to outputURL: URL, fps: Int) async throws {

@@ -10,44 +10,32 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import com.llmhub.llmhub.R
-import com.llmhub.llmhub.service.SDBackendService
-import com.llmhub.llmhub.data.ModelData
+import com.llmhub.llmhub.data.GeneratedMedia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.OutputStream
 
 /**
- * Image Generator Helper - Wrapper around StableDiffusionHelper
- * Maintains API compatibility while using the new SD backend
- * 
- * Based on local-dream architecture with QNN/MNN backends
+ * Image Generator Helper: loads and runs the Image Generator's models (LiteRT NPU builds).
  */
 class ImageGeneratorHelper(private val context: Context) {
     private val TAG = "ImageGeneratorHelper"
-    private val sdHelper = StableDiffusionHelper(context)
     private var currentModelType: ModelType? = null
-    private var checkpointRuntime: SdCppImageRuntime? = null
     private var liteRt: LiteRtSdClient? = null
-    private var isSdxlModel = false
-    private var isAnimaModel = false
-    /** Scheduler/steps/CFG from the model's own config.json (DMD2, Anima Turbo); null for other models. */
-    var bundledDefaults: BundledModelDefaults? = null
-        private set
     
-    suspend fun initialize(modelPath: String? = null, modelType: ModelType? = null, useGpu: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    suspend fun initialize(modelPath: String? = null, modelType: ModelType? = null): Boolean = withContext(Dispatchers.IO) {
+        // Debug screenshot mock mode: the model counts as loaded, nothing is loaded.
+        if (com.llmhub.llmhub.debug.ScreenshotHooks.mockActive()) {
+            currentModelType = modelType
+            return@withContext true
+        }
         try {
             // Check if model is available
-            val modelInfo = if (modelPath != null && modelType != null) {
-                // If path provided, verify it
-                val file = File(modelPath)
-                if (file.exists()) {
-                    ModelInfo(file.name, modelType, file.absolutePath, true) // Type is guessed, backend will detect
-                } else {
-                    null
-                }
+            val modelInfo = if (modelPath != null && modelType != null && File(modelPath).exists()) {
+                ModelInfo(File(modelPath).name, modelType, File(modelPath).absolutePath, true)
             } else {
-                sdHelper.getModelInfo()
+                null
             }
 
             if (modelInfo == null) {
@@ -55,69 +43,20 @@ class ImageGeneratorHelper(private val context: Context) {
                 return@withContext false
             }
 
-            checkpointRuntime?.close()
-            checkpointRuntime = null
             liteRt?.close()
             liteRt = null
-            if (modelInfo.type == ModelType.LITERT_NPU) {
-                SDBackendService.stop(context)
-                val client = LiteRtSdClient(context)
-                if (!client.load(File(modelInfo.path))) {
-                    client.close()
-                    return@withContext false
+            when (modelInfo.type) {
+                ModelType.LITERT_NPU -> {
+                    val client = LiteRtSdClient(context)
+                    if (!client.load(File(modelInfo.path))) {
+                        client.close()
+                        return@withContext false
+                    }
+                    liteRt = client
                 }
-                liteRt = client
-                currentModelType = ModelType.LITERT_NPU
-                return@withContext true
-            }
-            if (modelInfo.type == ModelType.SDCPP) {
-                SDBackendService.stop(context)
-                val runtime = SdCppImageRuntime()
-                runtime.load(modelInfo.path, ImageExtrasStore(context).load(), useGpu)
-                checkpointRuntime = runtime
-                currentModelType = ModelType.SDCPP
-                return@withContext true
             }
             currentModelType = modelInfo.type
-            bundledDefaults = if (modelInfo.type == ModelType.QNN_NPU) BundledModelDefaults.read(modelInfo.path) else null
-            bundledDefaults?.let { Log.i(TAG, "Using the model's config.json: $it") }
-            
-            // Check if SDXL using ModelData centralized detection
-            isSdxlModel = ModelData.isSdxlModel(modelInfo.name) || ModelData.isSdxlModel(modelInfo.path)
-
-            // Anima format uses split unet (unet_part1.bin + unet_part2.bin), requires 1024x1024
-            isAnimaModel = currentModelType == ModelType.QNN_NPU && !isSdxlModel &&
-                    (ModelData.isAnimaModel(modelInfo.name) || ModelData.isAnimaModel(modelInfo.path))
-
-            Log.i(TAG, "Found model: ${modelInfo.name} (${modelInfo.type}), isSdxl=$isSdxlModel, isAnima=$isAnimaModel")
-            
-            // Start backend service
-            SDBackendService.start(context, modelInfo.path, useGpu)
-            
-            // Poll for service health (up to 30 seconds)
-            var attempts = 0
-            val maxAttempts = 30
-            var isHealthy = false
-            
-            while (attempts < maxAttempts) {
-                if (sdHelper.checkBackendHealth()) {
-                    isHealthy = true
-                    Log.i(TAG, "Backend service is healthy")
-                    break
-                }
-                Log.d(TAG, "Waiting for backend service... ($attempts/$maxAttempts)")
-                kotlinx.coroutines.delay(1000)
-                attempts++
-            }
-            
-            if (!isHealthy) {
-                Log.e(TAG, "Backend service failed to start after ${maxAttempts}s")
-                // Try to stop it since it failed to initialize properly
-                SDBackendService.stop(context)
-                return@withContext false
-            }
-            
-            Log.i(TAG, "ImageGenerator initialized successfully")
+            Log.i(TAG, "ImageGenerator initialized: ${modelInfo.name} (${modelInfo.type})")
             true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to initialize ImageGenerator: ${e.message}", e)
@@ -125,6 +64,7 @@ class ImageGeneratorHelper(private val context: Context) {
         }
     }
     
+    /** Generates one image and keeps a PNG copy in files/generated_images for Settings > Storage. */
     suspend fun generateImage(
         prompt: String,
         iterations: Int = 28,  // Renamed from 'steps' for API compatibility
@@ -132,57 +72,27 @@ class ImageGeneratorHelper(private val context: Context) {
         width: Int = 256,
         height: Int = 256,
         inputImage: Bitmap? = null,
-        denoiseStrength: Float = 0.7f,
-        useGpu: Boolean = false
-    ): Bitmap? = withContext(Dispatchers.IO) {
-        liteRt?.let { return@withContext generateLiteRt(it, prompt, iterations, seed, inputImage) }
-        try {
-            val extras = ImageExtrasStore(context).load()
-            checkpointRuntime?.let { runtime ->
-                return@withContext runtime.generate(prompt, extras, width, height, iterations, if (seed == 0) -1L else seed.toLong(), inputImage, denoiseStrength)
-            }
-            val img2imgInfo = if (inputImage != null) " [img2img, denoise: $denoiseStrength]" else ""
-            val targetWidth = if (currentModelType == ModelType.QNN_NPU) {
-                if (isSdxlModel || isAnimaModel) 1024 else 512
-            } else width
-            val targetHeight = if (currentModelType == ModelType.QNN_NPU) {
-                if (isSdxlModel || isAnimaModel) 1024 else 512
-            } else height
-
-            Log.i(
-                TAG,
-                "Generating image: prompt='$prompt', steps=$iterations, seed=$seed, size=${targetWidth}x${targetHeight}$img2imgInfo"
-            )
-            
-            val bundled = bundledDefaults
-            val bitmap = sdHelper.generateImage(
-                prompt = extras.translatedPrompt(prompt),
-                negativePrompt = extras.translatedPrompt(extras.negativePrompt),
-                cfg = bundled?.cfg ?: extras.guidance,
-                steps = bundled?.steps ?: iterations,
-                scheduler = bundled?.scheduler ?: "dpm",
-                seed = if (seed == 0) null else seed.toLong(),
-                inputImage = inputImage,
-                denoiseStrength = denoiseStrength,
-                width = targetWidth,
-                height = targetHeight,
-                useOpenCL = useGpu,
-                onProgress = { current, total ->
-                    Log.d(TAG, "Generation progress: $current/$total")
-                }
-            )
-            
-            if (bitmap != null) {
-                Log.i(TAG, "Image generated successfully: ${bitmap.width}x${bitmap.height}")
-            } else {
-                Log.e(TAG, "Generated image is null")
-            }
-            
-            bitmap
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate image: ${e.message}", e)
-            null
+        denoiseStrength: Float = 0.7f
+    ): Bitmap? {
+        // Debug screenshot mock mode: the mock folder's image.png is the result, nothing runs.
+        if (com.llmhub.llmhub.debug.ScreenshotHooks.mockActive()) {
+            return withContext(Dispatchers.IO) { com.llmhub.llmhub.debug.ScreenshotHooks.mockBitmap("image.png") }
         }
+        return generateBitmap(prompt, iterations, seed, inputImage)
+            ?.also { GeneratedMedia.keepImage(context, it, "image") }
+    }
+
+    private suspend fun generateBitmap(
+        prompt: String,
+        iterations: Int,
+        seed: Int,
+        inputImage: Bitmap?
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val client = liteRt ?: run {
+            Log.e(TAG, "No image model loaded")
+            return@withContext null
+        }
+        generateLiteRt(client, prompt, iterations, seed, inputImage)
     }
 
     /**
@@ -246,15 +156,9 @@ class ImageGeneratorHelper(private val context: Context) {
     
     fun close() {
         try {
-            SDBackendService.stop(context)
-            checkpointRuntime?.close()
-            checkpointRuntime = null
             liteRt?.close()
             liteRt = null
             currentModelType = null
-            isSdxlModel = false
-            isAnimaModel = false
-            bundledDefaults = null
             Log.i(TAG, "ImageGenerator closed")
         } catch (e: Exception) {
             Log.e(TAG, "Error closing ImageGenerator: ${e.message}", e)
