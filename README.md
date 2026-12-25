@@ -2,6 +2,8 @@
 
 <a href="https://trendshift.io/repositories/21767?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-21767" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/repositories/21767" alt="timmyy123%2FLLM-Hub | Trendshift" width="250" height="55"/></a>
 
+<a href="https://trendshift.io/repositories/21767" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/GitHub_Trending-%238_Swift-F05138?style=for-the-badge&amp;logo=swift&amp;logoColor=white" alt="GitHub Trending #8 Swift" height="28"/></a> <a href="https://trendshift.io/repositories/21767" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/GitHub_Trending-%232_Kotlin-7F52FF?style=for-the-badge&amp;logo=kotlin&amp;logoColor=white" alt="GitHub Trending #2 Kotlin" height="28"/></a>
+
 **LLM Hub** is an open-source app for on-device LLM chat, image generation, video generation, and music generation, available for both **Android** and **iOS**, and now on **Windows**, **macOS** and **Linux** as LLM Hub Desktop. It's optimized for mobile usage (CPU/GPU/NPU acceleration) and supports multiple model formats so you can run powerful models locally and privately.
 
 **Featured:** Featured by **RunAnywhere** on their website. Read the [LLM Hub iOS Case Study](https://www.runanywhere.ai/blog/llm-hub-ios-case-study)!
@@ -22,6 +24,8 @@
 ### Google Play testing
 
 The old Google Play app has been taken down because of the NSFW models, and Google told me to publish it as a new bundle ID, so I did. Users can join the test NOW as explained in the [announcement](https://github.com/timmyy123/LLM-Hub/discussions/146): join the [Google Group](https://groups.google.com/g/llm-hub), then the [Google Play test](https://play.google.com/apps/testing/app.llmhub).
+
+If you didn't know about the old Play Store listing, you can see it on [AppBrain](https://www.appbrain.com/app/llm-hub-local-ai-assistant/com.llmhub.llmhub).
 
 Old app Premium users' license conversion to the new app is provided on the [website](https://www.llm-hub.app/premium-conversion).
 
