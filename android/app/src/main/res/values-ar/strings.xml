@@ -125,6 +125,10 @@
     <string name="system_default">افتراضي النظام</string>
     <string name="choose_theme">اختر السمة</string>
     <string name="select_language">حدد اللغة</string>
+    <string name="open_at_launch">الشاشة عند فتح التطبيق</string>
+    <string name="open_at_launch_home">الشاشة الرئيسية</string>
+    <string name="open_at_launch_last_used">آخر ميزة مستخدمة</string>
+    <string name="open_at_launch_desc">اختر الميزة التي يبدأ بها التطبيق</string>
     <string name="app_info_contact">معلومات التطبيق ووسائل التواصل</string>
     <string name="legal_terms_conditions">الشروط والأحكام القانونية</string>
     <string name="view_source_contribute">اعرض الكود المصدري وساهم</string>
@@ -958,6 +962,8 @@
     <string name="vibevoice_mode_turns">بالتناوب</string>
     <string name="vibevoice_mode_turns_desc">يستمع عندما تتحدث ويجيب بعد أن تتوقف. يبقى الميكروفون مغلقاً أثناء الرد.</string>
     <string name="vibevoice_mode_live_desc">تحدّث أثناء الرد لمقاطعته. على مكبر الصوت قد يقاطع نفسه أحياناً، لذا تعمل السماعات بشكل أفضل.</string>
+    <string name="vibevoice_creator_none">بدون</string>
+    <string name="vibevoice_creator_desc">اختر من تتحدث إليه. يمكنك إنشاء شخصياتك من قسم «%1$s» في الشاشة الرئيسية.</string>
     <string name="sync_models_title">مزامنة النماذج المنزّلة</string>
     <string name="sync_models_desc">إعادة فحص التخزين بحثًا عن النماذج المنزّلة</string>
     <string name="sync_models_running">جارٍ فحص النماذج…</string>

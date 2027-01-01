@@ -125,6 +125,10 @@
     <string name="system_default">Default Sistem</string>
     <string name="choose_theme">Pilih Tema</string>
     <string name="select_language">Pilih Bahasa</string>
+    <string name="open_at_launch">Buka saat aplikasi dimulai</string>
+    <string name="open_at_launch_home">Layar beranda</string>
+    <string name="open_at_launch_last_used">Fitur yang terakhir digunakan</string>
+    <string name="open_at_launch_desc">Pilih fitur yang terbuka saat aplikasi dimulai</string>
     <string name="app_info_contact">Informasi aplikasi dan kontak</string>
     <string name="legal_terms_conditions">Ketentuan dan kondisi hukum</string>
     <string name="view_source_contribute">Lihat kode sumber dan berkontribusi</string>
@@ -960,6 +964,8 @@
     <string name="vibevoice_mode_turns">Bergantian</string>
     <string name="vibevoice_mode_turns_desc">Mendengarkan saat Anda bicara dan menjawab setelah Anda jeda. Mikrofon tetap mati selama menjawab.</string>
     <string name="vibevoice_mode_live_desc">Bicara di tengah jawaban untuk memotongnya. Di pengeras suara kadang bisa memotong dirinya sendiri, jadi headphone bekerja paling baik.</string>
+    <string name="vibevoice_creator_none">Tidak ada</string>
+    <string name="vibevoice_creator_desc">Pilih dengan siapa Anda berbicara. Buat sendiri di menu %1$s di layar utama.</string>
     <string name="sync_models_title">Sinkronkan model yang diunduh</string>
     <string name="sync_models_desc">Periksa ulang penyimpanan untuk model yang sudah diunduh</string>
     <string name="sync_models_running">Memeriksa model…</string>

@@ -119,6 +119,10 @@
     <string name="system_default">Systemstandard</string>
     <string name="choose_theme">Design Wählen</string>
     <string name="select_language">Sprache Auswählen</string>
+    <string name="open_at_launch">Beim Start öffnen</string>
+    <string name="open_at_launch_home">Startseite</string>
+    <string name="open_at_launch_last_used">Zuletzt verwendete Funktion</string>
+    <string name="open_at_launch_desc">Wähle die Funktion, mit der die App startet</string>
     <string name="app_info_contact">App-Informationen und Kontakt</string>
     <string name="legal_terms_conditions">Rechtliche Bedingungen</string>
     <string name="view_source_contribute">Quellcode anzeigen und beitragen</string>
@@ -942,6 +946,8 @@
     <string name="vibevoice_mode_turns">Abwechselnd</string>
     <string name="vibevoice_mode_turns_desc">Hört zu, wenn du sprichst, und antwortet nach einer Pause. Das Mikrofon bleibt aus, während es antwortet.</string>
     <string name="vibevoice_mode_live_desc">Sprich in eine Antwort hinein, um sie zu unterbrechen. Über den Lautsprecher kann es sich manchmal selbst unterbrechen, daher funktionieren Kopfhörer am besten.</string>
+    <string name="vibevoice_creator_none">Keine</string>
+    <string name="vibevoice_creator_desc">Wähle, mit wem du sprichst. Eigene erstellst du auf dem Startbildschirm unter „%1$s“.</string>
     <string name="sync_models_title">Heruntergeladene Modelle synchronisieren</string>
     <string name="sync_models_desc">Speicher erneut nach heruntergeladenen Modellen durchsuchen</string>
     <string name="sync_models_running">Modelle werden geprüft…</string>

@@ -113,6 +113,10 @@
     <string name="system_default">Default ng System</string>
     <string name="choose_theme">Pumili ng Tema</string>
     <string name="select_language">Pumili ng Wika</string>
+    <string name="open_at_launch">Buksan pagka-launch ng app</string>
+    <string name="open_at_launch_home">Home screen</string>
+    <string name="open_at_launch_last_used">Huling ginamit na feature</string>
+    <string name="open_at_launch_desc">Piliin ang feature na unang bubukas sa app</string>
     <string name="app_info_contact">Impormasyon ng app at contact</string>
     <string name="legal_terms_conditions">Mga legal na tuntunin at kundisyon</string>
     <string name="view_source_contribute">Tingnan ang source code at mag-ambag</string>
@@ -858,6 +862,8 @@
     <string name="vibevoice_mode_turns">Salitan</string>
     <string name="vibevoice_mode_turns_desc">Nakikinig kapag nagsasalita ka at sumasagot pagkatapos mong huminto. Sarado ang mic habang sumasagot ito.</string>
     <string name="vibevoice_mode_live_desc">Magsalita habang sumasagot ito para sumingit. Sa loudspeaker, minsan napuputol nito ang sarili, kaya mas maganda ang headphones.</string>
+    <string name="vibevoice_creator_none">Wala</string>
+    <string name="vibevoice_creator_desc">Piliin kung sino ang kakausapin mo. Gumawa ng sarili mo sa %1$s sa home screen.</string>
     <string name="voice_model_needs_projector">Kailangan ng %1$s ang projector nito para makarinig at makapagsalita. I-download ito mula sa screen ng mga Model.</string>
     <string name="feature_live_camera">Live Camera</string>
     <string name="feature_live_camera_desc">Pag-usapan ang nakikita ng iyong camera</string>

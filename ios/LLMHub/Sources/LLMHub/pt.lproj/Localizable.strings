@@ -43,9 +43,16 @@
 "language" = "Idioma";
 "system_default_language" = "Padrão do Sistema";
 "select_language" = "Selecionar Idioma";
+"open_at_launch" = "Abrir ao iniciar";
+"open_at_launch_home" = "Tela inicial";
+"open_at_launch_last_used" = "Último recurso usado";
+"open_at_launch_desc" = "Escolha o recurso com que o app abre";
 "app_information_contact" = "Informações do app e contato";
 "legal_terms_conditions" = "Termos e condições legais";
 "view_source_contribute" = "Ver código fonte e contribuir";
+"more_apps" = "Mais apps";
+"opensleep_subtitle" = "Monitor de sono com treinador de IA";
+"get_app" = "Obter";
 "back" = "Voltar";
 "language_english" = "English";
 "language_spanish" = "Español";

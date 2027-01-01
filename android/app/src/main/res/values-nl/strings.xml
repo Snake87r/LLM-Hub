@@ -113,6 +113,10 @@
     <string name="system_default">Systeemstandaard</string>
     <string name="choose_theme">Thema kiezen</string>
     <string name="select_language">Taal kiezen</string>
+    <string name="open_at_launch">Openen bij opstarten</string>
+    <string name="open_at_launch_home">Startscherm</string>
+    <string name="open_at_launch_last_used">Laatst gebruikte functie</string>
+    <string name="open_at_launch_desc">Kies de functie waarmee de app opent</string>
     <string name="app_info_contact">App-informatie en contact</string>
     <string name="legal_terms_conditions">Juridische voorwaarden</string>
     <string name="view_source_contribute">Bekijk de broncode en draag bij</string>
@@ -876,6 +880,8 @@
     <string name="vibevoice_mode_turns">Om de beurt</string>
     <string name="vibevoice_mode_turns_desc">Luistert als je praat en antwoordt na een pauze. De microfoon blijft uit terwijl hij antwoordt.</string>
     <string name="vibevoice_mode_live_desc">Praat door een antwoord heen om het te onderbreken. Via de luidspreker kan hij zichzelf soms onderbreken, dus een koptelefoon werkt het best.</string>
+    <string name="vibevoice_creator_none">Geen</string>
+    <string name="vibevoice_creator_desc">Kies met wie je praat. Maak je eigen onder %1$s op het startscherm.</string>
     <string name="sync_models_title">Gedownloade modellen synchroniseren</string>
     <string name="sync_models_desc">Opslag opnieuw controleren op gedownloade modellen</string>
     <string name="sync_models_running">Modellen controleren…</string>

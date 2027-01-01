@@ -124,6 +124,10 @@
     <string name="system_default">پیش‌فرض سیستم</string>
     <string name="choose_theme">انتخاب تم</string>
     <string name="select_language">انتخاب زبان</string>
+    <string name="open_at_launch">صفحهٔ شروع برنامه</string>
+    <string name="open_at_launch_home">صفحهٔ اصلی</string>
+    <string name="open_at_launch_last_used">آخرین قابلیت استفاده‌شده</string>
+    <string name="open_at_launch_desc">انتخاب کنید برنامه با کدام قابلیت باز شود</string>
     <string name="app_info_contact">اطلاعات برنامه و تماس</string>
     <string name="legal_terms_conditions">شرایط و ضوابط حقوقی</string>
     <string name="view_source_contribute">مشاهده کد منبع و مشارکت</string>
@@ -958,6 +962,8 @@
     <string name="vibevoice_mode_turns">نوبتی</string>
     <string name="vibevoice_mode_turns_desc">وقتی صحبت می‌کنید گوش می‌دهد و بعد از مکث شما پاسخ می‌دهد. هنگام پاسخ دادن میکروفون بسته می‌ماند.</string>
     <string name="vibevoice_mode_live_desc">وسط پاسخ صحبت کنید تا قطعش کنید. روی بلندگو گاهی ممکن است خودش را قطع کند، پس هدفون بهتر کار می‌کند.</string>
+    <string name="vibevoice_creator_none">هیچ‌کدام</string>
+    <string name="vibevoice_creator_desc">انتخاب کنید با چه کسی صحبت می‌کنید. پرسوناهای خودتان را در بخش «%1$s» در صفحه اصلی بسازید.</string>
     <string name="sync_models_title">همگام‌سازی مدل‌های دانلودشده</string>
     <string name="sync_models_desc">بررسی دوبارهٔ حافظه برای یافتن مدل‌های دانلودشده</string>
     <string name="sync_models_running">در حال بررسی مدل‌ها…</string>

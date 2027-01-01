@@ -125,6 +125,10 @@
     <string name="system_default">系统默认</string>
     <string name="choose_theme">选择主题</string>
     <string name="select_language">选择语言</string>
+    <string name="open_at_launch">启动时打开</string>
+    <string name="open_at_launch_home">首页</string>
+    <string name="open_at_launch_last_used">上次使用的功能</string>
+    <string name="open_at_launch_desc">选择应用启动时打开的功能</string>
     <string name="app_info_contact">应用信息和联系方式</string>
     <string name="legal_terms_conditions">法律条款和条件</string>
     <string name="view_source_contribute">查看源码与贡献</string>
@@ -962,6 +966,8 @@
     <string name="vibevoice_mode_turns">轮流说话</string>
     <string name="vibevoice_mode_turns_desc">你说话时聆听，停顿后回答。回答时麦克风保持关闭。</string>
     <string name="vibevoice_mode_live_desc">在回答过程中说话即可打断。用扬声器时有时会自己打断自己，所以戴耳机效果最好。</string>
+    <string name="vibevoice_creator_none">无</string>
+    <string name="vibevoice_creator_desc">选择与你对话的角色。你可以在主屏幕的“%1$s”中自己创建。</string>
     <string name="sync_models_title">同步已下载的模型</string>
     <string name="sync_models_desc">重新检查存储空间中已下载的模型</string>
     <string name="sync_models_running">正在检查模型…</string>

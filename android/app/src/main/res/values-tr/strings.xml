@@ -125,6 +125,10 @@
     <string name="system_default">Sistem Varsayılanı</string>
     <string name="choose_theme">Tema Seç</string>
     <string name="select_language">Dil Seçin</string>
+    <string name="open_at_launch">Açılışta göster</string>
+    <string name="open_at_launch_home">Ana ekran</string>
+    <string name="open_at_launch_last_used">Son kullanılan özellik</string>
+    <string name="open_at_launch_desc">Uygulamanın hangi özellikle açılacağını seçin</string>
     <string name="app_info_contact">Uygulama bilgisi ve iletişim</string>
     <string name="legal_terms_conditions">Yasal şartlar ve koşullar</string>
     <string name="view_source_contribute">Kaynak kodunu görüntüleyin ve katkıda bulunun</string>
@@ -957,6 +961,8 @@
     <string name="vibevoice_mode_turns">Sırayla</string>
     <string name="vibevoice_mode_turns_desc">Konuştuğunuzda dinler, ara verdiğinizde yanıt verir. Yanıt verirken mikrofon kapalı kalır.</string>
     <string name="vibevoice_mode_live_desc">Bir yanıtın üzerine konuşarak onu kesin. Hoparlörde bazen kendini kesebilir, bu yüzden en iyisi kulaklık kullanmaktır.</string>
+    <string name="vibevoice_creator_none">Yok</string>
+    <string name="vibevoice_creator_desc">Kiminle konuşacağınızı seçin. Ana ekrandaki %1$s bölümünden kendinizinkini oluşturun.</string>
     <string name="sync_models_title">İndirilen modelleri eşitle</string>
     <string name="sync_models_desc">İndirilen modeller için depolamayı yeniden tara</string>
     <string name="sync_models_running">Modeller kontrol ediliyor…</string>

@@ -125,6 +125,10 @@
     <string name="system_default">Järjestelmän oletus</string>
     <string name="choose_theme">Valitse teema</string>
     <string name="select_language">Valitse kieli</string>
+    <string name="open_at_launch">Avaa käynnistettäessä</string>
+    <string name="open_at_launch_home">Aloitusnäyttö</string>
+    <string name="open_at_launch_last_used">Viimeksi käytetty toiminto</string>
+    <string name="open_at_launch_desc">Valitse toiminto, johon sovellus avautuu</string>
     <string name="app_info_contact">Sovelluksen tiedot ja yhteystiedot</string>
     <string name="legal_terms_conditions">Juridiset ehdot</string>
     <string name="view_source_contribute">Katso lähdekoodia ja osallistu</string>
@@ -968,6 +972,8 @@
     <string name="vibevoice_mode_turns">Vuorotellen</string>
     <string name="vibevoice_mode_turns_desc">Kuuntelee, kun puhut, ja vastaa tauon jälkeen. Mikrofoni on kiinni vastauksen ajan.</string>
     <string name="vibevoice_mode_live_desc">Puhu vastauksen päälle keskeyttääksesi sen. Kaiuttimella se voi joskus keskeyttää itsensä, joten kuulokkeet toimivat parhaiten.</string>
+    <string name="vibevoice_creator_none">Ei mitään</string>
+    <string name="vibevoice_creator_desc">Valitse, kenen kanssa puhut. Voit luoda omia aloitusnäytön kohdassa %1$s.</string>
     <string name="voice_model_needs_projector">%1$s tarvitsee projektorinsa kuullakseen ja puhuakseen. Lataa se Mallit-näkymästä.</string>
     <string name="feature_live_camera">Live-kamera</string>
     <string name="feature_live_camera_desc">Keskustele siitä, mitä kamerasi näkee</string>

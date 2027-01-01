@@ -1265,6 +1265,9 @@ class LLMBackend: ObservableObject {
             if imageData != nil, isInklingModel, !usePrompt.contains(DirectLlamaCppBackend.mediaMarker) {
                 usePrompt = InklingFormat.insertingImageMarker(DirectLlamaCppBackend.mediaMarker, into: usePrompt)
             }
+            if imageData != nil, isMistral5Model, !usePrompt.contains(DirectLlamaCppBackend.mediaMarker) {
+                usePrompt = Mistral5Format.insertingImageMarker(DirectLlamaCppBackend.mediaMarker, into: usePrompt)
+            }
 
             let effectiveStops = stopSequences.isEmpty && isPhi4MiniModel
                 ? ["<|end|>", "<|user|>", "<|system|>"]
@@ -1505,6 +1508,14 @@ enum Mistral5Format {
         return result
     }
 
+    /// An image comes first in the newest user turn, directly before the text.
+    static func insertingImageMarker(_ marker: String, into prompt: String) -> String {
+        guard let range = prompt.range(of: "[INST]", options: .backwards) else { return prompt }
+        var result = prompt
+        result.insert(contentsOf: marker, at: range.upperBound)
+        return result
+    }
+
     /// Cumulative output as the app's text: the thinking block between the sentinels, then the answer.
     static func normalizeOutput(_ raw: String, open: String, close: String) -> String {
         guard let start = raw.range(of: "[THINK]") else { return raw }
@@ -1516,6 +1527,34 @@ enum Mistral5Format {
         let thought = rest[..<end.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
         let answer = String(rest[end.upperBound...])
         return thought.isEmpty ? answer : open + thought + close + answer
+    }
+}
+
+/// Aion 1.0 Instruct as a GGUF: the file's own chat template, the same text as the `aion` template in llmhub-aion.patch.
+/// The screens that send earlier turns build it here; single prompts get it from llama.cpp (applyChatTemplate).
+enum AionFormat {
+    static func isGguf(_ model: AIModel?) -> Bool {
+        guard let model, model.modelFormat == .gguf else { return false }
+        return model.name.range(of: #"\baion"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// The system turn always has the model's identity and the date, then the app's own text. No newline after a marker.
+    static func conversation(system: String?, history: [(isUser: Bool, text: String)], current: String, today: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        var result = "<|system|>You are Aion Instruct, a large language model trained by Microsoft.\nKnowledge cutoff: 2025-12"
+            + "\nCurrent date: \(formatter.string(from: today))"
+        let systemText = system?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !systemText.isEmpty { result += "\n\n\(systemText)" }
+        result += "<|end|>"
+        for turn in history {
+            let content = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !content.isEmpty else { continue }
+            result += "<|\(turn.isUser ? "user" : "assistant")|>\(content)<|end|>"
+        }
+        return result + "<|user|>\(current.trimmingCharacters(in: .whitespacesAndNewlines))<|end|><|assistant|>"
     }
 }
 

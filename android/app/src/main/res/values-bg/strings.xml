@@ -126,6 +126,10 @@
     <string name="system_default">Според системата</string>
     <string name="choose_theme">Изберете тема</string>
     <string name="select_language">Изберете език</string>
+    <string name="open_at_launch">Отваряне при стартиране</string>
+    <string name="open_at_launch_home">Начален екран</string>
+    <string name="open_at_launch_last_used">Последно използвана функция</string>
+    <string name="open_at_launch_desc">Изберете с коя функция да се отваря приложението</string>
     <string name="app_info_contact">Информация за приложението и контакт</string>
     <string name="legal_terms_conditions">Правни условия</string>
     <string name="view_source_contribute">Вижте изходния код и допринесете</string>
@@ -969,6 +973,8 @@
     <string name="vibevoice_mode_turns">На смени</string>
     <string name="vibevoice_mode_turns_desc">Слуша, когато говорите, и отговаря, след като спрете. Микрофонът остава затворен, докато отговаря.</string>
     <string name="vibevoice_mode_live_desc">Заговорете, докато отговаря, за да го прекъснете. На високоговорител понякога може да прекъсне сам себе си, затова е най-добре със слушалки.</string>
+    <string name="vibevoice_creator_none">Без персона</string>
+    <string name="vibevoice_creator_desc">Изберете с кого да говорите. Създайте свои в „%1$s“ на началния екран.</string>
     <string name="voice_model_needs_projector">%1$s се нуждае от своя проектор, за да чува и говори. Изтеглете го от екрана „Модели“.</string>
     <string name="feature_live_camera">Камера на живо</string>
     <string name="feature_live_camera_desc">Говорете за това, което вижда камерата ви</string>

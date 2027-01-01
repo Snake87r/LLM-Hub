@@ -126,6 +126,10 @@
     <string name="system_default">Rendszerbeállítás</string>
     <string name="choose_theme">Téma kiválasztása</string>
     <string name="select_language">Nyelv kiválasztása</string>
+    <string name="open_at_launch">Megnyitás indításkor</string>
+    <string name="open_at_launch_home">Kezdőképernyő</string>
+    <string name="open_at_launch_last_used">Legutóbb használt funkció</string>
+    <string name="open_at_launch_desc">Válaszd ki, melyik funkcióval induljon az alkalmazás</string>
     <string name="app_info_contact">Alkalmazásinformáció és kapcsolat</string>
     <string name="legal_terms_conditions">Jogi feltételek</string>
     <string name="view_source_contribute">Forráskód megtekintése és közreműködés</string>
@@ -969,6 +973,8 @@
     <string name="vibevoice_mode_turns">Felváltva</string>
     <string name="vibevoice_mode_turns_desc">Figyel, amikor beszélsz, és válaszol, amikor szünetet tartasz. Amíg válaszol, a mikrofon zárva marad.</string>
     <string name="vibevoice_mode_live_desc">Szólj bele a válaszba, ha félbe akarod szakítani. Kihangosítón néha önmagát is félbeszakíthatja, ezért fülhallgatóval működik a legjobban.</string>
+    <string name="vibevoice_creator_none">Nincs</string>
+    <string name="vibevoice_creator_desc">Válaszd ki, kivel beszélgetsz. Sajátot a kezdőképernyőn, a %1$s részben készíthetsz.</string>
     <string name="voice_model_needs_projector">A(z) %1$s modellnek a projektorára van szüksége a halláshoz és a beszédhez. Töltsd le a Modellek képernyőn.</string>
     <string name="feature_live_camera">Élő kamera</string>
     <string name="feature_live_camera_desc">Beszélgess arról, amit a kamerád lát</string>

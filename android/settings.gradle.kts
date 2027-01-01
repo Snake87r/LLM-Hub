@@ -29,3 +29,5 @@ rootProject.name = "Llm Hub"
 include(":app")
 include(":sdcpp")
 include(":hexagon_pack")
+// Infinite Dream, the separate image generation app (com.llmhub.llmhub, not on Google Play)
+include(":imagegen")

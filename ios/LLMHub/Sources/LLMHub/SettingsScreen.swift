@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 import UIKit
 
@@ -13,6 +14,7 @@ struct SettingsScreen: View {
     var onNavigateToStorage: (() -> Void)? = nil
 
     @State private var showLanguageDialog = false
+    @State private var showLaunchFeatureDialog = false
     @State private var showMemoryDialog = false
     @State private var showAbout = false
     @State private var showTerms = false
@@ -20,6 +22,7 @@ struct SettingsScreen: View {
     @State private var showHfTokenDialog = false
     @State private var isSyncingModels = false
     @State private var syncedModelCount: Int?
+    @State private var hasOpenSleep = OpenSleepApp.isInstalled
 
     private var syncModelsSubtitle: String {
         if isSyncingModels { return settings.localized("sync_models_running") }
@@ -173,6 +176,24 @@ struct SettingsScreen: View {
                     }
                     .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                     .listRowBackground(Color.clear)
+
+                    SettingsRow(
+                        icon: "arrow.up.forward.app.fill",
+                        titleKey: "open_at_launch",
+                        subtitleKey: purchases.isPremium
+                            ? HomeScreen.launchTitleKey(route: settings.launchFeature)
+                            : "premium_tap_to_unlock",
+                        isLocked: !purchases.isPremium
+                    ) {
+                        if purchases.isPremium {
+                            showLaunchFeatureDialog = true
+                        } else {
+                            onShowPremium?()
+                        }
+                    }
+                    .accessibilityIdentifier("settings_open_at_launch")
+                    .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                    .listRowBackground(Color.clear)
                 } header: {
                     SectionHeader(titleKey: "appearance", icon: "paintbrush")
                 }
@@ -196,6 +217,17 @@ struct SettingsScreen: View {
                     .listRowBackground(Color.clear)
                 } header: {
                     SectionHeader(titleKey: "information", icon: "info.circle")
+                }
+
+                // MARK: More Apps Section
+                if !hasOpenSleep {
+                    Section {
+                        OpenSleepCard()
+                            .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                            .listRowBackground(Color.clear)
+                    } header: {
+                        SectionHeader(titleKey: "more_apps", icon: "square.grid.2x2")
+                    }
                 }
 
                 // MARK: Premium Section
@@ -235,6 +267,10 @@ struct SettingsScreen: View {
             .apolloTopScrollEdgeFade()
         }
         .navigationTitle(settings.localized("feature_settings_title"))
+        // Coming back after installing or deleting OpenSleep.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            hasOpenSleep = OpenSleepApp.isInstalled
+        }
         .navigationBarTitleDisplayMode(.large)
         .apolloNavigationBackground()
         .toolbar {
@@ -253,6 +289,13 @@ struct SettingsScreen: View {
         .apolloSheet(isPresented: $showLanguageDialog) {
             NavigationStack {
                 LanguagePickerSheet()
+                    .environmentObject(settings)
+            }
+        }
+        // Open at Launch Dialog
+        .apolloSheet(isPresented: $showLaunchFeatureDialog) {
+            NavigationStack {
+                LaunchFeaturePickerSheet()
                     .environmentObject(settings)
             }
         }
@@ -921,6 +964,67 @@ struct LanguagePickerSheet: View {
     }
 }
 
+// MARK: - Open at Launch Picker Sheet
+struct LaunchFeaturePickerSheet: View {
+    @EnvironmentObject var settings: AppSettings
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        // Only Premium users get here.
+        let selected = HomeScreen.launchTitleKey(route: settings.launchFeature)
+        ZStack {
+            ApolloLiquidBackground()
+
+            List {
+                row(titleKey: "open_at_launch_home", isSelected: selected == "open_at_launch_home") {
+                    settings.launchFeature = ""
+                    dismiss()
+                }
+                row(titleKey: "open_at_launch_last_used", isSelected: selected == "open_at_launch_last_used") {
+                    settings.launchFeature = HomeScreen.lastUsedRoute
+                    dismiss()
+                }
+                .accessibilityIdentifier("open_at_launch_last_used")
+                ForEach(HomeScreen.features, id: \.route) { feature in
+                    row(titleKey: feature.titleKey, isSelected: selected == feature.titleKey) {
+                        settings.launchFeature = feature.route
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("open_at_launch_\(feature.route)")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .apolloTopScrollEdgeFade()
+        }
+        .navigationTitle(settings.localized("open_at_launch"))
+        .navigationBarTitleDisplayMode(.inline)
+        .apolloNavigationBackground()
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button(settings.localized("done")) { dismiss() }
+            }
+        }
+    }
+
+    private func row(titleKey: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(settings.localized(titleKey))
+                    .foregroundColor(.white)
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(ApolloPalette.accentStrong)
+                }
+            }
+        }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .listRowBackground(Color.clear)
+        .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+    }
+}
+
 
 // MARK: - Reusable Components
 
@@ -948,6 +1052,8 @@ struct SettingsRow: View {
     let titleKey: String
     var subtitleKey: String? = nil
     var subtitleString: String? = nil
+    /// Needs Premium: shows the lock of Home's locked cards in place of the arrow.
+    var isLocked = false
     let action: () -> Void
 
     var body: some View {
@@ -987,9 +1093,9 @@ struct SettingsRow: View {
 
                 Spacer()
 
-                Image(systemName: "chevron.right")
+                Image(systemName: isLocked ? "lock.fill" : "chevron.right")
                     .font(.caption.bold())
-                    .foregroundColor(.white.opacity(0.55))
+                    .foregroundColor(isLocked ? Color(hex: "FFD700") : .white.opacity(0.55))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 12)
@@ -1002,6 +1108,96 @@ struct SettingsRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// OpenSleep, our sleep tracker.
+enum OpenSleepApp {
+    static let appStoreID = 6775201826
+
+    @MainActor static var isInstalled: Bool {
+        UIApplication.shared.canOpenURL(URL(string: "opensleep://")!)
+    }
+}
+
+/// OpenSleep the way the App Store lists an app. A tap anywhere on it opens its App Store page.
+struct OpenSleepCard: View {
+    @EnvironmentObject var settings: AppSettings
+
+    var body: some View {
+        Button {
+            AppStorePage.show(appID: OpenSleepApp.appStoreID)
+        } label: {
+            HStack(spacing: 14) {
+                let iconShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                Image("OpenSleepIcon")
+                    .resizable()
+                    .frame(width: 60, height: 60)
+                    .clipShape(iconShape)
+                    .overlay { iconShape.strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5) }
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: "OpenSleep")
+                        .font(.headline)
+                        .foregroundColor(.white)
+                    Text(settings.localized("opensleep_subtitle"))
+                        .font(.footnote)
+                        .foregroundColor(.white.opacity(0.65))
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
+
+                Text(settings.localized("get_app"))
+                    .font(.subheadline.bold())
+                    .foregroundColor(.black.opacity(0.85))
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 7)
+                    .background(ApolloPalette.accentStrong, in: Capsule())
+                    .fixedSize()
+            }
+            .padding(14)
+            .background(.ultraThinMaterial)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Color.white.opacity(0.16), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("settings_opensleep")
+    }
+}
+
+/// Another app's App Store page, opened over the current screen: the user can get the app without leaving LLM Hub.
+@MainActor
+final class AppStorePage: NSObject, SKStoreProductViewControllerDelegate {
+    private static let shared = AppStorePage()
+
+    static func show(appID: Int) {
+        guard !ProcessInfo.processInfo.isiOSAppOnMac, let screen = topScreen else {
+            // On a Mac the page belongs in the App Store app.
+            UIApplication.shared.open(URL(string: "https://apps.apple.com/app/id\(appID)")!)
+            return
+        }
+        let page = SKStoreProductViewController()
+        page.delegate = shared
+        page.loadProduct(withParameters: [SKStoreProductParameterITunesItemIdentifier: appID])
+        screen.present(page, animated: true)
+    }
+
+    nonisolated func productViewControllerDidFinish(_ viewController: SKStoreProductViewController) {
+        Task { @MainActor in viewController.dismiss(animated: true) }
+    }
+
+    private static var topScreen: UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var screen = scenes.first { $0.activationState == .foregroundActive }?.keyWindow?.rootViewController
+        while let next = screen?.presentedViewController { screen = next }
+        return screen
     }
 }
 

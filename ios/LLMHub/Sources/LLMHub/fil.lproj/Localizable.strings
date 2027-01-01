@@ -72,9 +72,16 @@
 "language" = "Wika";
 "system_default_language" = "Default ng System";
 "select_language" = "Pumili ng Wika";
+"open_at_launch" = "Buksan pagka-launch ng app";
+"open_at_launch_home" = "Home screen";
+"open_at_launch_last_used" = "Huling ginamit na feature";
+"open_at_launch_desc" = "Piliin ang feature na unang bubukas sa app";
 "app_information_contact" = "Impormasyon ng app at contact";
 "legal_terms_conditions" = "Mga legal na tuntunin at kundisyon";
 "view_source_contribute" = "Tingnan ang source code at mag-ambag";
+"more_apps" = "Iba Pang App";
+"opensleep_subtitle" = "Sleep tracker na may AI coach";
+"get_app" = "Kunin";
 "back" = "Bumalik";
 "language_english" = "English";
 "language_spanish" = "Español";

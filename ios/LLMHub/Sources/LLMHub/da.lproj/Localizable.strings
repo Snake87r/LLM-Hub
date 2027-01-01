@@ -72,9 +72,16 @@
 "language" = "Sprog";
 "system_default_language" = "Systemstandard";
 "select_language" = "Vælg sprog";
+"open_at_launch" = "Åbn ved start";
+"open_at_launch_home" = "Startskærm";
+"open_at_launch_last_used" = "Senest brugte funktion";
+"open_at_launch_desc" = "Vælg den funktion, appen starter med";
 "app_information_contact" = "Appinformation og kontakt";
 "legal_terms_conditions" = "Juridiske vilkår og betingelser";
 "view_source_contribute" = "Se kildekoden og bidrag";
+"more_apps" = "Flere apps";
+"opensleep_subtitle" = "Søvntracker med AI-coach";
+"get_app" = "Hent";
 "back" = "Tilbage";
 "language_english" = "English";
 "language_spanish" = "Español";

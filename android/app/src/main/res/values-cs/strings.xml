@@ -113,6 +113,10 @@
     <string name="system_default">Podle systému</string>
     <string name="choose_theme">Vyberte motiv</string>
     <string name="select_language">Vyberte jazyk</string>
+    <string name="open_at_launch">Otevřít při spuštění</string>
+    <string name="open_at_launch_home">Domovská obrazovka</string>
+    <string name="open_at_launch_last_used">Naposledy použitá funkce</string>
+    <string name="open_at_launch_desc">Vyberte funkci, kterou se aplikace spustí</string>
     <string name="app_info_contact">Informace o aplikaci a kontakt</string>
     <string name="legal_terms_conditions">Právní podmínky</string>
     <string name="view_source_contribute">Zobrazit zdrojový kód a přispět</string>
@@ -858,6 +862,8 @@
     <string name="vibevoice_mode_turns">Střídání</string>
     <string name="vibevoice_mode_turns_desc">Poslouchá, když mluvíte, a odpoví, jakmile se odmlčíte. Během odpovědi je mikrofon zavřený.</string>
     <string name="vibevoice_mode_live_desc">Když začnete mluvit do odpovědi, přerušíte ji. Na reproduktoru se může občas přerušit sama, proto jsou nejlepší sluchátka.</string>
+    <string name="vibevoice_creator_none">Žádná</string>
+    <string name="vibevoice_creator_desc">Vyberte, s kým chcete mluvit. Vlastní si vytvoříte v sekci %1$s na domovské obrazovce.</string>
     <string name="voice_model_needs_projector">%1$s potřebuje ke slyšení a mluvení svůj projektor. Stáhněte ho na obrazovce Modely.</string>
     <string name="feature_live_camera">Živá kamera</string>
     <string name="feature_live_camera_desc">Mluvte o tom, co vidí vaše kamera</string>

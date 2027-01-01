@@ -72,9 +72,16 @@
 "language" = "Dil";
 "system_default_language" = "Sistem Varsayılanı";
 "select_language" = "Dil Seçin";
+"open_at_launch" = "Açılışta göster";
+"open_at_launch_home" = "Ana ekran";
+"open_at_launch_last_used" = "Son kullanılan özellik";
+"open_at_launch_desc" = "Uygulamanın hangi özellikle açılacağını seçin";
 "app_information_contact" = "Uygulama bilgisi ve iletişim";
 "legal_terms_conditions" = "Yasal şartlar ve koşullar";
 "view_source_contribute" = "Kaynak kodunu görüntüleyin ve katkıda bulunun";
+"more_apps" = "Diğer Uygulamalar";
+"opensleep_subtitle" = "Yapay zeka koçlu uyku takibi";
+"get_app" = "İndir";
 "back" = "Geri";
 "language_english" = "English";
 "language_spanish" = "Español";

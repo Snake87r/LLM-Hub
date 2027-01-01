@@ -10,6 +10,7 @@ import com.llmhub.llmhub.data.DeviceInfo
 import com.llmhub.llmhub.utils.CrashNotice
 import com.llmhub.llmhub.data.GgufLayerLimits
 import com.llmhub.llmhub.data.LLMModel
+import com.llmhub.llmhub.data.isAionGguf
 import com.llmhub.llmhub.data.isGemma4GgufThinking
 import com.llmhub.llmhub.data.isInkling2
 import com.llmhub.llmhub.data.isMistral5Nano
@@ -515,13 +516,13 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
                     nativeInitialized = true
                     attemptInitialized = true
                     val projectorDevice = if (onCpu) null else projectorAccelerator
-                    // A normal NPU load of a model (with projector) over the NPU budget puts at most the layers that fit the NPU's
-                    // budget there, whatever the saved count (flash streaming loads no layers).
+                    // A normal NPU load of a model (with its projector and this context's cache) over the NPU budget puts at most
+                    // the layers that fit the NPU's budget there, whatever the saved count (flash streaming loads no layers).
                     val requestedLayers = overrideGpuLayers ?: 999
                     val gpuLayers = if (attemptAccelerator == "HTP0") {
                         val total = GgufLayerLimits.forModel(context, model)
                         if (total == null) requestedLayers
-                        else minOf(requestedLayers, GgufLayerLimits.npuLayerCap(total, modelFile.length(), mmprojFile?.length() ?: 0L))
+                        else minOf(requestedLayers, GgufLayerLimits.npuLoadSize(context, modelFile, mmprojFile).layerCap(total, contextSize))
                     } else requestedLayers
                     Log.i(
                         TAG,
@@ -760,8 +761,8 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
 
         val sessionPrompt = mergePromptIntoChatSession(chatId, effectivePrompt)
         val promptWithMedia = if (imagePaths.isNotEmpty()) {
-            // LFM3's template puts each image span directly before the text it belongs to.
-            injectMediaMarkersIntoLatestUser(sessionPrompt, imagePaths.size, if (isLfm3Model(model)) "" else "\n")
+            // LFM3's and Mistral 5 Nano's templates put each image span directly before the text it belongs to.
+            injectMediaMarkersIntoLatestUser(sessionPrompt, imagePaths.size, if (isLfm3Model(model) || model.isMistral5Nano()) "" else "\n")
         } else {
             sessionPrompt
         }
@@ -1463,7 +1464,16 @@ class LlamaCppInferenceService(private val context: Context) : InferenceService 
         }
 
         if (model.isMistral5Nano()) {
-            return Mistral5Format.buildPrompt(messages, thinkingEnabled, thinkingEffort, ::stripThinkingForHistory)
+            return Mistral5Format.buildPrompt(messages, thinkingEnabled, thinkingEffort, runtime.nativeMediaMarker(), ::stripThinkingForHistory)
+        }
+
+        if (model.isAionGguf()) {
+            // Read again from the transcript: [messages] has the system text inside the first user turn.
+            val turns = AionFormat.turnsOf(cleanPrompt) ?: messages
+            return AionFormat.buildPrompt(
+                turns.ifEmpty { listOf(VlmPromptTurn("user", cleanPrompt.trim())) },
+                SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+            )
         }
 
         val formatted = runtime.nativeFormatChat(
